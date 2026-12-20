@@ -1,0 +1,124 @@
+import * as NodeNet from "node:net";
+import * as Runtime from "./runtime.ts";
+import { describe, it, expect, vi } from "vite-plus/test";
+import {
+  restoreRoutes,
+  closeAll,
+  catalogWithMcp,
+  setHostMcp,
+  eligibleGrants,
+  configuredPorts,
+  parseContainer,
+  withRoutes,
+} from "./docker.ts";
+
+describe("devcontainer discovery", () => {
+  const row = {
+    id: "a".repeat(64),
+    folder: "/projects/app",
+    user: "root",
+    state: "exited",
+    started: "",
+    metadata: JSON.stringify([{ remoteUser: "node" }, { remoteUser: "vscode" }]),
+    mounts: [{ Source: "/projects/app", Destination: "/workspaces/app" }],
+  };
+  it("uses the last configured remote user and only exact workspace mounts", () => {
+    expect(parseContainer(row)).toMatchObject({
+      user: "vscode",
+      running: false,
+      workspace: "/workspaces/app",
+      github: false,
+    });
+    expect(parseContainer({ ...row, folder: "/projects" })).toBeUndefined();
+    expect(parseContainer({ ...row, metadata: "bad" })).toBeUndefined();
+  });
+  it("merges declared local ports and respects ignored and required ports", () => {
+    const metadata = JSON.stringify([
+      { forwardPorts: [3000, 4000, 0, 70000, "other:80", "localhost:8080"] },
+      {
+        forwardPorts: [3000],
+        portsAttributes: {
+          "4000": { onAutoForward: "ignore" },
+          "3000": { requireLocalPort: true },
+        },
+      },
+    ]);
+    expect([...configuredPorts(metadata)]).toEqual([
+      [3000, true],
+      [8080, false],
+    ]);
+  });
+  it("restores only available matching names and addresses, keeping unavailable choices intact", () => {
+    const saved = [
+      { name: "logs", pin: "original" },
+      { name: "errors", pin: "other" },
+    ];
+    expect(
+      eligibleGrants(saved, [
+        { name: "logs", pin: "moved" },
+        { name: "renamed", pin: "other" },
+      ]),
+    ).toEqual([]);
+    expect(eligibleGrants(saved, [saved[1]!])).toEqual([saved[1]]);
+    expect(eligibleGrants(saved, [])).toEqual([]);
+    expect(eligibleGrants(saved, saved)).toHaveLength(2);
+  });
+  it("never persists renderer-supplied GitHub or MCP grants", () => {
+    const raw = JSON.stringify({
+      profiles: [{ httpBaseUrl: "http://127.0.0.1:11111" }],
+      devcontainers: [
+        {
+          id: row.id,
+          port: 11111,
+          remotePort: 3773,
+          github: true,
+          grants: [{ name: "logs", pin: "test" }],
+        },
+      ],
+    });
+    expect(JSON.parse(withRoutes(raw)).devcontainers).toBeUndefined();
+  });
+});
+
+it("keeps offline approvals and port choices through catalog rewrites and persists revocation", async () => {
+  const listener = NodeNet.createServer();
+  await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
+  const address = listener.address();
+  if (!address || typeof address === "string") throw new Error("Expected TCP listener");
+  const port = address.port;
+  const profiles = [{ httpBaseUrl: "http://127.0.0.1:" + port }];
+  const id = "af10521c-8d04-4917-9445-5e4f8fb615f4";
+  const grants = [{ name: "logs", pin: "address" }];
+  const apps = [{ remotePort: 3000, port: 3001 }];
+  const saved = JSON.stringify({
+    profiles,
+    devcontainers: [{ id, sandbox: "offline", port, remotePort: 3773, grants, apps }],
+  });
+  using _boxes = vi.spyOn(Runtime, "sandboxes").mockResolvedValue([]);
+  using _servers = vi.spyOn(Runtime, "available").mockResolvedValue([]);
+  try {
+    await restoreRoutes(saved, "0.1.17", "/unused");
+    expect(JSON.parse(withRoutes(JSON.stringify({ profiles }))).devcontainers[0]).toMatchObject({
+      id,
+      grants,
+      apps,
+    });
+    await new Promise<void>((resolve) => listener.close(() => resolve()));
+    await restoreRoutes(saved, "0.1.17", "/unused");
+    const rewritten = withRoutes(JSON.stringify({ profiles, devcontainers: [{ id, grants: [] }] }));
+    expect(JSON.parse(rewritten).devcontainers[0]).toMatchObject({ id, grants, apps });
+    await expect(
+      catalogWithMcp(rewritten, "/unused", id, [{ name: "logs", pin: "moved" }]),
+    ).rejects.toThrow();
+    const revoked = await catalogWithMcp(rewritten, "/unused", id, []);
+    await setHostMcp("/unused", id, []);
+    expect(JSON.parse(revoked).devcontainers[0].grants).toBeUndefined();
+    closeAll();
+    await restoreRoutes(revoked, "0.1.17", "/unused");
+    expect(JSON.parse(withRoutes(saved)).devcontainers[0].grants).toBeUndefined();
+    expect(JSON.parse(withRoutes('{"profiles":[]}')).devcontainers).toBeUndefined();
+  } finally {
+    if (listener.listening) listener.close();
+    closeAll();
+  }
+});

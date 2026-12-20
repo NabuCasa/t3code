@@ -407,6 +407,24 @@ export const DesktopEnvironmentBootstrapSchema = Schema.Struct({
   bootstrapToken: Schema.optionalKey(Schema.String),
 });
 
+export const DesktopGrantSchema = Schema.Struct({ name: Schema.String, pin: Schema.String });
+export type DesktopGrant = typeof DesktopGrantSchema.Type;
+export const DesktopDevcontainerSchema = Schema.Struct({
+  id: Schema.String,
+  folder: Schema.String,
+  workspace: Schema.String,
+  user: Schema.String,
+  running: Schema.Boolean,
+  sandbox: Schema.optionalKey(Schema.String),
+  shared: Schema.optionalKey(Schema.Array(DesktopGrantSchema)),
+  activeMcp: Schema.optionalKey(Schema.Array(DesktopGrantSchema)),
+  github: Schema.optionalKey(Schema.Boolean),
+  ports: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ remote: Schema.Number, local: Schema.Number })),
+  ),
+});
+export type DesktopDevcontainer = typeof DesktopDevcontainerSchema.Type;
+
 export const DesktopSshEnvironmentTargetSchema = Schema.Struct({
   alias: Schema.String,
   hostname: Schema.String,
@@ -1181,6 +1199,16 @@ export interface DesktopBridge {
   setClientSettings: (settings: ClientSettings) => Promise<void>;
   getConnectionCatalog: () => Promise<string | null>;
   setConnectionCatalog: (catalog: string, sshTunnelClaim?: string) => Promise<boolean>;
+  listHostRoutes?: () => Promise<readonly { id: string; host: string }[]>;
+  setHostGithub?: (id: string, enabled: boolean) => Promise<boolean>;
+  listHostMcp?: () => Promise<readonly DesktopGrant[]>;
+  shareHostMcp?: (id: string, grants: readonly DesktopGrant[]) => Promise<boolean>;
+  discoverDevcontainers?: () => Promise<readonly DesktopDevcontainer[]>;
+  openDevcontainerFolder?: (folder: string) => Promise<DesktopDevcontainer>;
+  attachDevcontainer?: (
+    id: string,
+    github?: boolean,
+  ) => Promise<{ host: string; pairingCode: string; portSummary?: string }>;
   discoverSshHosts: () => Promise<readonly DesktopDiscoveredSshHost[]>;
   resolveSshHost: (alias: string) => Promise<DesktopSshEnvironmentTarget>;
   requestSnapShotPermissions: (includeAccessibility: boolean) => Promise<void>;

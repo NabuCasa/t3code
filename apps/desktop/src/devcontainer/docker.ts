@@ -1,0 +1,751 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Docker's interactive stdio carries each full-duplex loopback connection.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeProcess from "node:process";
+import * as NodePath from "node:path";
+import * as Runtime from "./runtime.ts";
+import { prepareGithub, shareGithub } from "./github.ts";
+import * as NodeNet from "node:net";
+import { buildRemoteLaunchScript } from "@t3tools/ssh/tunnel";
+import type { DesktopDevcontainer, DesktopGrant } from "@t3tools/contracts";
+
+function docker(args: string[], script?: string, command = "docker") {
+  return new Promise<string>((resolve, reject) => {
+    const child = NodeChildProcess.execFile(
+      command,
+      args,
+      {
+        timeout: command === "devcontainer" ? 1200000 : script ? 240000 : 15000,
+        maxBuffer: 4 * 1024 * 1024,
+        ...(command === "devcontainer" && NodeProcess.env.T3_PILOT_HOST_HOME
+          ? { env: { ...NodeProcess.env, HOME: NodeProcess.env.T3_PILOT_HOST_HOME } }
+          : {}),
+      },
+      (error, stdout, stderr) => {
+        if (error)
+          reject(
+            new Error(
+              error.code === "ENOENT"
+                ? command + " CLI not found."
+                : command === "devcontainer"
+                  ? "Dev Container CLI failed. Check the workspace configuration and Docker logs."
+                  : stderr.trim().split("\n")[0]?.slice(0, 300) || "Docker command failed.",
+            ),
+          );
+        else resolve(stdout.trim());
+      },
+    );
+    child.stdin?.on("error", () => {}).end(script);
+  });
+}
+
+interface Inspection {
+  id: string;
+  folder: string;
+  metadata: string;
+  user: string;
+  state: string;
+  started: string;
+  mounts: Array<{ Source: string; Destination: string }>;
+}
+
+export function parseContainer(row: Inspection): DesktopDevcontainer | undefined {
+  const workspace = row.mounts.find((m) => m.Source === row.folder)?.Destination;
+  if (
+    !workspace ||
+    !row.folder ||
+    !/^[a-f0-9]{64}$/u.test(row.id) ||
+    !["running", "exited", "created"].includes(row.state)
+  )
+    return;
+  let user = row.user || "root";
+  if (row.metadata) {
+    try {
+      const metadata: unknown = JSON.parse(row.metadata);
+      if (!Array.isArray(metadata)) return;
+      for (const feature of metadata) {
+        if (typeof feature?.remoteUser === "string" && feature.remoteUser)
+          user = feature.remoteUser;
+      }
+    } catch {
+      return;
+    }
+  }
+  const f = forwards.get(row.id);
+  return {
+    github: f?.github ?? false,
+    ports: f?.apps.map((a) => ({ remote: a.remotePort, local: a.port })) ?? [],
+    id: row.id,
+    folder: row.folder,
+    workspace,
+    user,
+    running: row.state === "running",
+  };
+}
+
+async function inspections(): Promise<Inspection[]> {
+  const ids = await docker([
+    "ps",
+    "-aq",
+    "--no-trunc",
+    "--filter",
+    "label=devcontainer.local_folder",
+  ]);
+  if (!ids) return [];
+  // Ask Docker for only the fields needed here. Config.Env can contain credentials.
+  const format =
+    '{"id":{{json .Id}},"folder":{{json (index .Config.Labels "devcontainer.local_folder")}},"metadata":{{json (index .Config.Labels "devcontainer.metadata")}},"user":{{json .Config.User}},"state":{{json .State.Status}},"started":{{json .State.StartedAt}},"mounts":{{json .Mounts}}}';
+  const rows = await docker([
+    "inspect",
+    "--type",
+    "container",
+    "--format",
+    format,
+    ...ids.split(/\s+/u),
+  ]);
+  return rows
+    .split("\n")
+    .map((line): Inspection => JSON.parse(line))
+    .sort((a, b) => a.folder.localeCompare(b.folder));
+}
+
+export async function discover() {
+  const boxes = await Runtime.sandboxes().catch(() => []);
+  const dockerRows = await inspections().catch((error) => {
+    if (!boxes.length) throw error;
+    return [];
+  });
+  return [...dockerRows.flatMap((row) => parseContainer(row) ?? []), ...boxes].map((row) => ({
+    ...row,
+    shared: forwards.get(row.id)?.grants ?? [],
+    activeMcp: Runtime.active(row.id),
+  }));
+}
+
+const opening = new Map<string, Promise<DesktopDevcontainer>>();
+export async function openFolder(folder: string) {
+  const root = await NodeFSP.realpath(folder);
+  const pending = opening.get(root);
+  if (pending) return pending;
+  const result = resolveFolder(root);
+  opening.set(root, result);
+  try {
+    return await result;
+  } finally {
+    opening.delete(root);
+  }
+}
+
+async function resolveFolder(root: string) {
+  const rows = await inspections();
+  const matches = await Promise.all(
+    rows.map(async (row) =>
+      (await NodeFSP.realpath(row.folder).catch(() => row.folder)) === root ? row : undefined,
+    ),
+  );
+  const hits = matches.filter((row) => row !== undefined);
+  if (hits.length > 1)
+    throw new Error("Multiple containers match this folder. Select a container by ID.");
+  if (hits[0]) {
+    const existing = parseContainer(hits[0]);
+    if (!existing)
+      throw new Error(
+        "Existing container has an unsupported mount or state. No container was created.",
+      );
+    return existing;
+  }
+  const files = await Promise.all(
+    [".devcontainer/devcontainer.json", ".devcontainer.json"].map((name) =>
+      NodeFSP.stat(NodePath.join(root, name)).catch(() => undefined),
+    ),
+  );
+  if (!files.some((file) => file?.isFile()))
+    throw new Error("Choose a checkout containing a devcontainer configuration.");
+  await Runtime.guestArchive();
+  const output = await docker(["up", "--workspace-folder", root], undefined, "devcontainer");
+  const result = JSON.parse(output.split("\n").at(-1) ?? "{}");
+  const created = (await discover()).find(
+    (row) => row.id === result.containerId && row.folder === root,
+  );
+  if (!created)
+    throw new Error("Container created but its workspace mount could not be identified.");
+  return created;
+}
+
+interface PortOptions {
+  onAutoForward?: string;
+  requireLocalPort?: boolean;
+}
+interface Metadata {
+  forwardPorts?: (string | number)[];
+  portsAttributes?: Record<string, PortOptions>;
+  otherPortsAttributes?: PortOptions;
+}
+export function configuredPorts(metadata: string) {
+  const entries: Metadata[] = JSON.parse(metadata || "[]");
+  const attrs = Object.assign({}, ...entries.map((item) => item.portsAttributes));
+  const defaults = Object.assign({}, ...entries.map((item) => item.otherPortsAttributes));
+  const ports = new Map<number, boolean>();
+  for (const entry of entries) {
+    for (const spec of entry.forwardPorts ?? []) {
+      const match = /^(?:(?:localhost|127\.0\.0\.1):)?(\d+)$/u.exec(String(spec));
+      const port = Number(match?.[1]);
+      const opt = attrs[port] ?? defaults;
+      if (validPort(port) && opt.onAutoForward !== "ignore")
+        ports.set(port, opt.requireLocalPort === true);
+    }
+  }
+  return ports;
+}
+
+// docker exec uses no TTY. Keep both ends on loopback without republishing ports or recreating the container.
+const relay = String.raw`use IO::Socket::INET; use IO::Select;
+use IO::Socket::UNIX;
+my $s=@ARGV ? IO::Socket::INET->new(PeerAddr=>'127.0.0.1',PeerPort=>$ARGV[0],Proto=>'tcp',Timeout=>5) : IO::Socket::UNIX->new(Peer=>"$ENV{HOME}/.t3/userdata/guest-mcp.sock");
+die unless $s;
+print STDERR "connected\n";
+my $sel=IO::Select->new(\*STDIN,$s);
+while (1) {
+  for my $src ($sel->can_read) {
+    my $input=fileno($src)==0;
+    my $n=sysread($src,my $buf,65536);
+    exit 1 unless defined $n;
+    if (!$n) {
+      exit 0 unless $input;
+      $sel->remove($src); shutdown($s,1); next;
+    }
+    my $dest=$input ? $s : \*STDOUT;
+    for (my $off=0; $off<$n;) {
+      my $sent=syswrite($dest,$buf,$n-$off,$off);
+      exit 1 unless $sent;
+      $off+=$sent;
+    }
+  }
+}`;
+
+const pendingShares = new Map<string, AbortController>();
+function revokeShare(id: string) {
+  pendingShares.get(id)?.abort();
+  pendingShares.delete(id);
+  Runtime.revoke(id);
+}
+
+// A saved grant belongs to this exact runtime and upstream. Missing sign-ins
+// stay pending and never authorize a different URL with the same server name.
+export function eligibleGrants(saved: readonly DesktopGrant[], available: readonly DesktopGrant[]) {
+  return saved.filter((g) => available.some((a) => a.name === g.name && a.pin === g.pin));
+}
+function sameGrants(a: readonly DesktopGrant[], b: readonly DesktopGrant[]) {
+  return a.length === b.length && a.every((g, i) => g.name === b[i]?.name && g.pin === b[i]?.pin);
+}
+
+async function reconnectMcp(f: Forward) {
+  const id = f.id;
+  if (!f.grants.length || !f.stateDir || pendingShares.has(id) || forwards.get(id) !== f) return;
+  const controller = new AbortController();
+  pendingShares.set(id, controller);
+  try {
+    const approved = eligibleGrants(f.grants, await Runtime.available(f.stateDir));
+    controller.signal.throwIfAborted();
+    if (sameGrants(approved, Runtime.active(id))) return;
+    Runtime.revoke(id);
+    if (!approved.length) return;
+    const target = (await discover()).find((c) => c.id === id && c.sandbox === f.sandbox);
+    if (!target?.running) return;
+    await Runtime.share(f.stateDir, target, approved, relay, controller.signal);
+  } finally {
+    if (pendingShares.get(id) === controller) pendingShares.delete(id);
+  }
+}
+
+function startMcp(f: Forward) {
+  if (f.retry) clearInterval(f.retry);
+  delete f.retry;
+  if (!f.grants.length) return;
+  // oxlint-disable-next-line effecttsgo/global-timers -- Retry only while the desktop owns this route, including after a host backend restart.
+  f.retry = setInterval(() => {
+    void reconnectMcp(f).catch(() => undefined);
+  }, 30000).unref();
+}
+export async function catalogWithMcp(
+  raw: string,
+  stateDir: string,
+  id: string,
+  grants: readonly DesktopGrant[],
+) {
+  const f = forwards.get(id);
+  if (!f?.saved) throw new Error("Save this environment before changing host access.");
+  const additions = grants.filter(
+    (g) => !f.grants.some((old) => old.name === g.name && old.pin === g.pin),
+  );
+  if (
+    additions.length &&
+    !sameGrants(additions, eligibleGrants(additions, await Runtime.available(stateDir)))
+  )
+    throw new Error("Host sign-ins changed. Refresh and try again.");
+  return withRoutes(raw, { id, grants });
+}
+export async function setHostMcp(stateDir: string, id: string, grants: readonly DesktopGrant[]) {
+  const f = forwards.get(id);
+  if (!f?.saved) throw new Error("Save this environment before changing host access.");
+  revokeShare(id);
+  f.stateDir = stateDir;
+  f.grants = grants;
+  startMcp(f);
+  await reconnectMcp(f).catch(() => undefined);
+}
+interface Route {
+  grants?: readonly DesktopGrant[];
+  pilot?: boolean;
+  sandbox?: string;
+  id: string;
+  port: number;
+  remotePort: number;
+  github?: boolean;
+  apps?: { remotePort: number; port: number }[];
+}
+interface Listener {
+  port: number;
+  server: NodeNet.Server;
+  sockets: Set<NodeNet.Socket>;
+}
+interface Forward extends Listener {
+  grants: readonly DesktopGrant[];
+  stateDir: string;
+  preferred: NonNullable<Route["apps"]>;
+  retry?: NodeJS.Timeout;
+  githubRetry?: NodeJS.Timeout;
+  pilot: boolean;
+  sandbox?: string;
+  id: string;
+  remotePort: number;
+  github: boolean;
+  saved: boolean;
+  version: string;
+  started: string;
+  apps: (Listener & { remotePort: number })[];
+  summary: string;
+  stopGithub?: (() => void) | undefined;
+  checking?: Promise<void> | undefined;
+}
+const forwards = new Map<string, Forward>();
+function stop(listener: Listener) {
+  listener.server.close();
+  for (const socket of listener.sockets) socket.destroy();
+}
+function close(f: Forward) {
+  if (forwards.get(f.id) === f) forwards.delete(f.id);
+  if (f.retry) clearInterval(f.retry);
+  if (f.githubRetry) clearTimeout(f.githubRetry);
+  revokeShare(f.id);
+  f.stopGithub?.();
+  for (const app of f.apps) stop(app);
+  stop(f);
+}
+export function closeAll() {
+  unavailable.clear();
+  for (const id of pendingShares.keys()) revokeShare(id);
+  Runtime.revokeAll();
+  for (const f of forwards.values()) close(f);
+}
+function validPort(port: number) {
+  return Number.isInteger(port) && port > 0 && port <= 65535;
+}
+async function listener(
+  id: string,
+  port: number,
+  remotePort: () => number,
+  beforeConnect?: () => Promise<void>,
+  sandbox?: string,
+): Promise<Listener> {
+  const sockets = new Set<NodeNet.Socket>();
+  const server = NodeNet.createServer((socket) => {
+    sockets.add(socket);
+    socket.on("error", () => socket.destroy()).once("close", () => sockets.delete(socket));
+    void connect(socket).catch(() => socket.destroy());
+  });
+  async function connect(socket: NodeNet.Socket) {
+    if (beforeConnect) await beforeConnect();
+    if (socket.destroyed) return;
+    const target = {
+      id,
+      user: "65534:65534",
+      workspace: "/",
+      running: true,
+      folder: "",
+      ...(sandbox ? { sandbox } : {}),
+    };
+    const spec = Runtime.execTarget(target, ["perl", "-e", relay, String(remotePort())]);
+    const child = NodeChildProcess.spawn(spec.command, spec.args, {
+      env: spec.env,
+      stdio: "pipe",
+    });
+    const destroy = () => socket.destroy();
+    socket.on("error", destroy).once("close", () => {
+      sockets.delete(socket);
+      child.kill();
+    });
+    child.on("error", destroy).once("close", destroy);
+    child.stdin.on("error", destroy);
+    child.stdout.on("error", destroy);
+    child.stderr.on("error", destroy);
+    if (sandbox) {
+      try {
+        await Runtime.connected(child);
+        await Runtime.verify(target);
+      } catch (error) {
+        const route = forwards.get(id);
+        if (route) route.started = "";
+        throw error;
+      }
+    } else child.stderr.resume();
+    if (socket.destroyed) {
+      child.kill();
+      return;
+    }
+    socket.pipe(child.stdin);
+    child.stdout.pipe(socket);
+  }
+  server.maxConnections = 64;
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  const address = server.address();
+  if (!address || typeof address === "string")
+    throw new Error("Cannot open the devcontainer port.");
+  server.on("error", () => server.close()).unref();
+  return { port: address.port, server, sockets };
+}
+
+async function listen(route: Route, version: string, stateDir = "") {
+  const previous = forwards.get(route.id);
+  if (previous) return previous;
+  const main = await listener(
+    route.id,
+    route.port,
+    () => f.remotePort,
+    () => ensureRunning(f),
+    route.sandbox,
+  );
+  const f: Forward = {
+    ...main,
+    stateDir,
+    grants: route.grants ?? [],
+    preferred: route.apps ?? [],
+    pilot: route.pilot === true,
+    ...(route.sandbox ? { sandbox: route.sandbox } : {}),
+    id: route.id,
+    remotePort: route.remotePort,
+    github: route.github === true,
+    version,
+    saved: route.port !== 0,
+    started: "",
+    apps: [],
+    summary: "",
+  };
+  forwards.set(f.id, f);
+  if (!f.saved) {
+    // oxlint-disable-next-line effecttsgo/global-timers -- An abandoned pairing must not keep Electron alive.
+    setTimeout(() => {
+      if (!f.saved) close(f);
+    }, 300000).unref();
+  }
+  return f;
+}
+
+async function forwardApps(f: Forward, row: Inspection, preferred: Route["apps"]) {
+  const messages: string[] = [];
+  const desired = configuredPorts(row.metadata);
+  for (const app of f.apps)
+    if (!desired.has(app.remotePort) || app.remotePort === f.remotePort) stop(app);
+  f.apps = f.apps.filter((app) => app.server.listening);
+  for (const [remote, required] of desired) {
+    if (remote === f.remotePort) continue;
+    let app = f.apps.find((a) => a.remotePort === remote);
+    if (!app) {
+      const preferredPort = preferred?.find((a) => a.remotePort === remote)?.port;
+      const local = !required && preferredPort && validPort(preferredPort) ? preferredPort : remote;
+      const bind = (port: number) => listener(row.id, port, () => remote);
+      const bound = await bind(local).catch(() =>
+        required ? undefined : bind(0).catch(() => undefined),
+      );
+      if (!bound) {
+        messages.push(remote + " unavailable");
+        continue;
+      }
+      if (forwards.get(row.id) !== f) {
+        stop(bound);
+        return;
+      }
+      app = { ...bound, remotePort: remote };
+      f.apps.push(app);
+    }
+    messages.push(remote + " → 127.0.0.1:" + app.port);
+  }
+  f.preferred = [...desired.keys()].flatMap((remotePort) => {
+    const current =
+      f.apps.find((a) => a.remotePort === remotePort) ??
+      preferred?.find((a) => a.remotePort === remotePort);
+    return current ? [{ remotePort, port: current.port }] : [];
+  });
+  f.summary = messages.join(" · ");
+}
+
+interface Catalog {
+  profiles?: { httpBaseUrl?: string }[];
+  devcontainers?: Route[];
+}
+function hasProfile(catalog: Catalog, port: number) {
+  return catalog.profiles?.some(
+    (p) => p.httpBaseUrl?.replace(/\/$/u, "") === "http://127.0.0.1:" + port,
+  );
+}
+// Only the desktop can create or update approvals. Discard renderer metadata.
+const unavailable = new Map<string, Route>();
+export function withRoutes(raw: string, change?: { id: string; grants: readonly DesktopGrant[] }) {
+  const catalog: Catalog = JSON.parse(raw);
+  const routes: Route[] = [];
+  for (const route of unavailable.values()) {
+    if (hasProfile(catalog, route.port) && !forwards.has(route.id)) routes.push(route);
+    else unavailable.delete(route.id);
+  }
+  let changed = false;
+  for (const f of forwards.values()) {
+    const { id, port, remotePort, github } = f;
+    if (hasProfile(catalog, port)) {
+      f.saved = true;
+      const grants = change?.id === id ? change.grants : f.grants;
+      if (change?.id === id) changed = true;
+      routes.push({
+        id,
+        port,
+        remotePort,
+        github,
+        pilot: f.pilot,
+        ...(f.sandbox ? { sandbox: f.sandbox } : {}),
+        apps: f.preferred,
+        ...(grants.length ? { grants } : {}),
+      });
+    } else if (f.saved) close(f);
+  }
+  if (change && !changed) throw new Error("No matching saved environment.");
+  delete catalog.devcontainers;
+  if (routes.length) catalog.devcontainers = routes;
+  return JSON.stringify(catalog);
+}
+
+export async function restoreRoutes(raw: string, version: string, stateDir: string) {
+  const catalog: Catalog = JSON.parse(raw);
+  for (const route of catalog.devcontainers ?? []) {
+    if (
+      !(route.sandbox
+        ? /^[a-f0-9-]{36}$/u.test(route.id) && /^[a-zA-Z0-9][\w.-]*$/u.test(route.sandbox)
+        : /^[a-f0-9]{64}$/u.test(route.id)) ||
+      !validPort(route.remotePort) ||
+      !validPort(route.port) ||
+      !hasProfile(catalog, route.port)
+    )
+      continue;
+    const f = await listen(route, version, stateDir).catch(() => undefined);
+    if (!f) {
+      unavailable.set(route.id, route);
+      continue;
+    }
+    unavailable.delete(route.id);
+    if (!f.retry) startMcp(f);
+    void ensureRunning(f).catch(() => undefined);
+  }
+}
+
+const runner = '"$HOME/.t3/ssh-launch/devcontainer/run-t3.sh"';
+
+// T3 reconnects after losing its WebSocket. Check the Docker start timestamp on a new
+// connection, coalescing simultaneous requests. A stopped container stays stopped.
+function ensureRunning(f: Forward, preferred?: Route["apps"]) {
+  if (!f.checking)
+    f.checking = recover(f, preferred).finally(() => {
+      f.checking = undefined;
+    });
+  return f.checking;
+}
+async function recover(f: Forward, preferred?: Route["apps"]) {
+  if (f.sandbox) {
+    const target = (await Runtime.sandboxes()).find(
+      (c) => c.id === f.id && c.sandbox === f.sandbox,
+    );
+    if (!target || forwards.get(f.id) !== f) throw new Error("Sandbox unavailable.");
+    if (!f.started) {
+      await launch(f, target);
+      f.started = "running";
+    }
+    return;
+  }
+  if (f.started) {
+    const stamp = await docker([
+      "inspect",
+      "--format",
+      "{{.State.Running}} {{.State.StartedAt}}",
+      f.id,
+    ]);
+    if (stamp === "true " + f.started) return;
+    if (!stamp.startsWith("true ")) throw new Error("Container stopped.");
+  }
+  const row = (await inspections()).find((r) => r.id === f.id);
+  const target = row && parseContainer(row);
+  if (!row || !target?.running || forwards.get(f.id) !== f)
+    throw new Error("Devcontainer unavailable.");
+  await docker([
+    "exec",
+    "-u",
+    "65534:65534",
+    f.id,
+    "perl",
+    "-MIO::Socket::INET",
+    "-MIO::Select",
+    "-e",
+    "1",
+  ]);
+  await launch(f, target);
+  await forwardApps(f, row, preferred ?? f.preferred);
+  if (f.saved) {
+    try {
+      await setupGithub(f, target);
+    } catch {
+      // A missing host login must not prevent T3 or MCP from reconnecting.
+      retryGithub(f, target);
+    }
+  } else await setupGithub(f, target);
+  f.started = row.started;
+}
+async function launch(f: Forward, target: DesktopDevcontainer) {
+  const script = f.pilot
+    ? await Runtime.install(target, f.version)
+    : buildRemoteLaunchScript({ archiveVersion: f.version });
+  const output = await Runtime.execute(
+    target,
+    ["sh", "-s", "--", "devcontainer"],
+    (target.sandbox ? "" : prepareGithub) + 'export T3CODE_HOME="$HOME/.t3"\n' + script,
+  );
+  const { remotePort, remoteHost } = JSON.parse(output.split("\n").at(-1) ?? "{}");
+  if (!validPort(remotePort) || (remoteHost && remoteHost !== "127.0.0.1"))
+    throw new Error("Expected an IPv4 loopback server in the devcontainer.");
+  f.remotePort = remotePort;
+  void reconnectMcp(f).catch(() => undefined);
+}
+function retryGithub(f: Forward, target: DesktopDevcontainer) {
+  if (!f.github || forwards.get(f.id) !== f || f.githubRetry) return;
+  // oxlint-disable-next-line effecttsgo/global-timers -- Retry the credential broker independently of backend and port recovery.
+  f.githubRetry = setTimeout(() => {
+    delete f.githubRetry;
+    if (f.github && forwards.get(f.id) === f && !f.stopGithub)
+      void setupGithub(f, target).catch(() => retryGithub(f, target));
+  }, 30000).unref();
+}
+async function setupGithub(f: Forward, target: DesktopDevcontainer) {
+  if (f.githubRetry) clearTimeout(f.githubRetry);
+  delete f.githubRetry;
+  f.stopGithub?.();
+  f.stopGithub = undefined;
+  if (f.github && forwards.get(f.id) === f) {
+    const dispose: () => void = await shareGithub(f.id, target.user, () => {
+      if (f.stopGithub === dispose) {
+        f.stopGithub = undefined;
+        retryGithub(f, target);
+      }
+    });
+    if (!f.github || forwards.get(f.id) !== f) {
+      dispose();
+      return;
+    }
+    f.stopGithub = dispose;
+  }
+}
+
+// Resolve environment addresses in the main process. Labels and checkout paths are mutable.
+export function hostRoutes() {
+  return [...forwards.values()]
+    .filter((f) => f.saved)
+    .map((f) => ({ id: f.id, host: "http://127.0.0.1:" + f.port }));
+}
+export async function setHostGithub(id: string, enabled: boolean) {
+  const f = forwards.get(id);
+  if (!f?.saved || f.sandbox) throw new Error("Devcontainer unavailable.");
+  if (f.checking) await f.checking.catch(() => undefined);
+  if (!enabled) {
+    f.github = false;
+    f.stopGithub?.();
+    f.stopGithub = undefined;
+    return;
+  }
+  const row = (await inspections()).find((r) => r.id === id);
+  const target = row && parseContainer(row);
+  if (!target?.running || forwards.get(id) !== f) throw new Error("Devcontainer unavailable.");
+  f.github = true;
+  try {
+    await setupGithub(f, target);
+  } catch (error) {
+    f.github = false;
+    throw error;
+  }
+}
+export async function attach(id: string, archiveVersion: string, github = false) {
+  const target = (await discover()).find((c) => c.id === id);
+  if (!target) throw new Error("Devcontainer no longer available. Refresh the list.");
+  await Runtime.guestArchive();
+  if (!target.running) await docker(["start", id]);
+  if (target.sandbox) github = false;
+  const forward = await listen(
+    {
+      id,
+      pilot: true,
+      ...(target.sandbox ? { sandbox: target.sandbox } : {}),
+      remotePort: 0,
+      port: 0,
+      github,
+    },
+    archiveVersion,
+  );
+  if (forward.checking) await forward.checking.catch(() => undefined);
+  if (!forward.pilot || forward.sandbox) {
+    forward.pilot = true;
+    forward.started = "";
+  }
+  if (forward.github !== github) {
+    forward.stopGithub?.();
+    forward.stopGithub = undefined;
+    forward.github = github;
+    forward.started = "";
+  }
+  const host = "http://127.0.0.1:" + forward.port;
+  try {
+    await ensureRunning(forward);
+    // oxlint-disable-next-line effecttsgo/global-fetch -- Probe the exact loopback listener without proxy redirects before issuing a credential.
+    const response = await fetch(host + "/.well-known/t3/environment", {
+      signal: AbortSignal.timeout(10000),
+      redirect: "error",
+    });
+    if (!response.ok || !(await response.json()).environmentId)
+      throw new Error("The devcontainer server did not respond.");
+    const result = await Runtime.execute(
+      target,
+      ["sh", "-s", "--"],
+      `set -eu
+export T3CODE_HOME="$HOME/.t3"
+if ! message=$(${runner} project add "$PWD" 2>&1); then
+  case "$message" in *ProjectAlreadyExistsError*) ;; *) echo "Could not add the container workspace." >&2; exit 1;; esac
+fi
+${runner} auth pairing create --ttl 2m --label "T3 Desktop devcontainer" --json
+`,
+    );
+    const { credential } = JSON.parse(result);
+    if (typeof credential !== "string" || !credential) throw new Error("No pairing code returned.");
+    return { host, pairingCode: credential, portSummary: forward.summary };
+  } catch (error) {
+    if (!forward.saved) close(forward);
+    throw error;
+  }
+}

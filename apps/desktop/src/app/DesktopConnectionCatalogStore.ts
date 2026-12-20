@@ -1,3 +1,4 @@
+import * as Semaphore from "effect/Semaphore";
 // oxlint-disable effecttsgo/node-builtin-import -- `node:crypto` names the backup of an undecryptable catalog by its content.
 import * as NodeCrypto from "node:crypto";
 
@@ -154,6 +155,8 @@ export class DesktopConnectionCatalogStoreProtectionError extends Schema.TaggedE
   }
 }
 
+// Host access updates read and rewrite the same encrypted document as renderer saves.
+export const serializeCatalog = Semaphore.makeUnsafe(1).withPermits(1);
 export class DesktopConnectionCatalogStore extends Context.Service<
   DesktopConnectionCatalogStore,
   {
