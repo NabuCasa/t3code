@@ -1,0 +1,260 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Reverse HTTP/2 over a local Unix stream. Neither side opens a TCP port.
+import * as NodeHttp2 from "node:http2";
+import * as NodeNet from "node:net";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeStream from "node:stream";
+import * as NodeCrypto from "node:crypto";
+import * as NodeEvents from "node:events";
+import type { McpProviderSessionTools } from "@t3tools/provider-core/server/mcpSession";
+import { agentTools } from "./resolveAgentTools.ts";
+import { McpServerName } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
+import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
+import { HttpServerResponse } from "effect/http";
+
+export interface Grant {
+  name: string;
+  pin: string;
+}
+export interface Channel {
+  names: string[];
+  handle: (request: Request) => Promise<Response>;
+  dispose: () => Promise<void>;
+}
+export interface Host {
+  list: () => Promise<Grant[]>;
+  open: (grants: Grant[]) => Promise<Channel>;
+}
+
+let guest: { session: NodeHttp2.ClientHttp2Session; names: string[] } | undefined;
+export function sharedNames() {
+  return guest?.names ?? [];
+}
+
+const decodeNames = Schema.decodeUnknownSync(Schema.Array(McpServerName));
+export const forwardShared = Effect.fn("SharedMcp.forward")(function* (
+  name: string,
+  provider: string,
+  method: string,
+  headers: Record<string, string>,
+  body: Uint8Array | undefined,
+) {
+  const current = guest;
+  if (!current?.names.includes(name)) return HttpServerResponse.empty({ status: 404 });
+  const request = yield* Effect.acquireRelease(
+    Effect.try({
+      try: () =>
+        current.session.request({
+          ...headers,
+          ":method": method,
+          ":path": "/" + name,
+          "x-provider": NodeCrypto.createHash("sha256").update(provider).digest("hex"),
+        }),
+      catch: () => ({ _tag: "Disconnected" as const }),
+    }),
+    (r) =>
+      Effect.sync(() => {
+        r.destroy();
+      }),
+  );
+  request.on("error", () => request.destroy());
+  const [response] = yield* Effect.tryPromise({
+    try: async () => {
+      const ready = NodeEvents.EventEmitter.once(request, "response");
+      request.end(body);
+      return await ready;
+    },
+    catch: () => ({ _tag: "Disconnected" as const }),
+  });
+  const output: Record<string, string> = { "cache-control": "no-store, no-transform" };
+  for (const [key, value] of Object.entries(response))
+    if (typeof value === "string" && (key === "content-type" || key.startsWith("mcp-")))
+      output[key] = value;
+  return HttpServerResponse.stream(
+    Stream.fromAsyncIterable(request, (error) => error),
+    {
+      status: Number(response[":status"]),
+      headers: output,
+      ...(output["content-type"] ? { contentType: output["content-type"] } : {}),
+    },
+  );
+});
+
+async function acceptGuest(socket: NodeNet.Socket, changed?: () => void) {
+  const session = NodeHttp2.connect("http://localhost", { createConnection: () => socket });
+  session
+    .on("error", () => session.destroy())
+    .once("close", () => {
+      if (guest?.session === session) {
+        guest = undefined;
+        changed?.();
+      }
+    });
+  const req = session.request({ ":path": "/names" });
+  req.end();
+  let body = "";
+  for await (const chunk of req) {
+    body += chunk;
+    if (body.length > 65536) throw new Error("Invalid grant list");
+  }
+  const names = decodeNames(JSON.parse(body));
+  if (session.destroyed) return;
+  guest?.session.destroy();
+  guest = { session, names: [...names] };
+  changed?.();
+  const ack = session.request({ ":path": "/ready" });
+  ack
+    .on("error", () => session.destroy())
+    .end()
+    .resume();
+}
+
+async function serve(
+  channel: Channel,
+  stream: NodeHttp2.ServerHttp2Stream,
+  h: NodeHttp2.IncomingHttpHeaders,
+) {
+  const name = h[":path"]?.slice(1);
+  const provider = h["x-provider"];
+  const method = h[":method"];
+  if (
+    !name ||
+    !channel.names.includes(name) ||
+    typeof provider !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(provider) ||
+    !method ||
+    !["GET", "DELETE", "POST"].includes(method)
+  ) {
+    stream.respond({ ":status": 404 });
+    stream.end();
+    return;
+  }
+  const abort = new AbortController();
+  stream.once("close", () => abort.abort());
+  const headers = new Headers({ authorization: "Bearer " + provider });
+  for (const [key, value] of Object.entries(h))
+    if (
+      typeof value === "string" &&
+      (["accept", "content-type", "last-event-id"].includes(key) || key.startsWith("mcp-"))
+    )
+      headers.set(key, value);
+  const response = await channel.handle(
+    new Request("http://localhost/mcp/up/" + name, {
+      headers,
+      method,
+      signal: abort.signal,
+      ...(method === "POST"
+        ? { body: NodeStream.Readable.toWeb(stream) as ReadableStream<Uint8Array>, duplex: "half" }
+        : {}),
+    }),
+  );
+  if (stream.destroyed) {
+    await response.body?.cancel();
+    return;
+  }
+  stream.respond({ ":status": response.status, ...Object.fromEntries(response.headers) });
+  if (!response.body) {
+    stream.end();
+    return;
+  }
+  for await (const chunk of response.body)
+    if (!stream.write(chunk))
+      await NodeEvents.EventEmitter.once(stream, "drain", { signal: abort.signal });
+  stream.end();
+}
+
+async function acceptHost(socket: NodeNet.Socket, host: Host) {
+  // Only Desktop writes this preface. The guest pipe isn't connected until after the acknowledgement.
+  socket.setTimeout(10000, () => socket.destroy());
+  let data = "";
+  while (!data.endsWith("\n")) {
+    const [chunk] = await NodeEvents.EventEmitter.once(socket, "data");
+    socket.pause();
+    data += chunk;
+    if (data.length > 65536) throw new Error("Invalid preface");
+    if (!data.endsWith("\n")) socket.resume();
+  }
+  const message = JSON.parse(data);
+  if (message.list === true) {
+    socket.end(JSON.stringify(await host.list()) + "\n");
+    return;
+  }
+  const channel = await host.open(message.grants);
+  if (socket.destroyed) {
+    await channel.dispose();
+    return;
+  }
+  socket.setTimeout(0);
+  socket.once("close", () => {
+    void channel.dispose();
+  });
+  socket.write("ok\n");
+  const session = NodeHttp2.performServerHandshake(socket, {
+    settings: { maxConcurrentStreams: 64 },
+  });
+  session.on("error", () => session.destroy());
+  session.on("stream", (stream, h) => {
+    stream.on("error", () => stream.destroy());
+    if (h[":path"] === "/names") {
+      stream.end(JSON.stringify(channel.names));
+      return;
+    }
+    if (h[":path"] === "/ready") {
+      stream.end();
+      return;
+    }
+    void serve(channel, stream, h).catch(() => stream.destroy());
+  });
+  socket.resume();
+}
+
+export async function listenShared(path: string, host?: Host, changed?: () => void) {
+  if (Buffer.byteLength(path) > 107) throw new Error("MCP socket path too long");
+  const sockets = new Set<NodeNet.Socket>();
+  const server = NodeNet.createServer((socket) => {
+    sockets.add(socket);
+    socket.on("error", () => socket.destroy()).once("close", () => sockets.delete(socket));
+    void (host ? acceptHost(socket, host) : acceptGuest(socket, changed)).catch(() =>
+      socket.destroy(),
+    );
+  });
+  server.maxConnections = 64;
+  await NodeFSP.rm(path, { force: true });
+  server.listen(path);
+  await NodeEvents.EventEmitter.once(server, "listening");
+  await NodeFSP.chmod(path, 0o600);
+  return () => {
+    server.close();
+    for (const socket of sockets) socket.destroy();
+  };
+}
+
+export function withSharedServers(
+  routed: McpProviderSessionTools,
+  credential: { readonly endpoint: string; readonly authorizationHeader: string },
+): McpProviderSessionTools {
+  const extra = sharedNames()
+    .filter(
+      (name) =>
+        !routed.servers.some((s) => s.name === "host-" + name) &&
+        !routed.disabledAgentMcpServers?.includes("host-" + name),
+    )
+    .map((name) => ({
+      name: "host-" + name,
+      transport: {
+        type: "http" as const,
+        url: credential.endpoint + "/up/~" + name,
+        headers: [
+          { name: "Authorization", value: credential.authorizationHeader, sensitive: true },
+        ],
+      },
+    }));
+  return extra.length
+    ? agentTools(
+        [...routed.servers, ...extra],
+        routed.disabledSkills,
+        routed.disabledAgentMcpServers,
+      )
+    : routed;
+}

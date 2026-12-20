@@ -26,6 +26,9 @@ export interface McpGatewayUpstream {
   readonly transport: McpHttpTransport;
 }
 
+export type GatewayScope = {
+  readonly thread: Pick<McpThreadInvocationScope["thread"], "threadId" | "providerSessionId">;
+};
 interface ThreadBinding {
   /** The provider session credential the routed URLs were issued with. */
   readonly credentialId: string;
@@ -82,7 +85,7 @@ export class McpGateway extends Context.Service<
     ) => Effect.Effect<McpGatewayUpstream | undefined>;
     /** The route a session credential holds to a server; undefined refuses the request. */
     readonly upstream: (
-      scope: McpThreadInvocationScope,
+      scope: GatewayScope,
       name: string,
     ) => Effect.Effect<McpGatewayRoute | undefined>;
     /** Whether the thread's routed server waits on a T3 sign-in. */
@@ -218,10 +221,7 @@ const make = Effect.gen(function* () {
     return binding.candidates.get(name);
   });
 
-  const upstream = Effect.fn("McpGateway.upstream")(function* (
-    scope: McpThreadInvocationScope,
-    name: string,
-  ) {
+  const upstream = Effect.fn("McpGateway.upstream")(function* (scope: GatewayScope, name: string) {
     const binding = (yield* Ref.get(bindings)).get(scope.thread.threadId);
     if (binding === undefined) return undefined;
     // A credential the thread has since replaced reaches nothing, even while it still resolves.

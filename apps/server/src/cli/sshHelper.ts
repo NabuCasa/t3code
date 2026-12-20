@@ -151,16 +151,31 @@ const decodeRunningServer = Schema.decodeUnknownOption(
 );
 
 /** True when the runtime file names `pid` and a server version at or above `ownVersion`. */
-export const keepsRunningServer = (runtimeJson: string, pid: number, ownVersion: string) =>
+export const keepsRunningServer = (
+  runtimeJson: string,
+  pid: number,
+  ownVersion: string,
+  sameBuild = true,
+) =>
   Option.match(decodeRunningServer(runtimeJson), {
     onNone: () => false,
     onSome: (runtime) =>
       runtime.pid === pid &&
       isExactServiceVersion(runtime.serverVersion) &&
-      compareExactServiceVersions(runtime.serverVersion, ownVersion) >= 0,
+      compareExactServiceVersions(runtime.serverVersion, ownVersion) >= (sameBuild ? 0 : 1),
   });
 
-/** Exits 0 when the managed server `pid` runs this version or a newer one, else 1. */
+// A bundled Linux guest can have the release version and a different executable.
+// Only the managed launcher calls keep-server, after checking process ownership.
+const bundledGuest = process.env.T3CODE_MCP_GUEST === "1";
+function matchesBuild(pid: number) {
+  if (!bundledGuest) return true;
+  try {
+    return NodeFS.readlinkSync("/proc/" + pid + "/exe") === process.execPath;
+  } catch {
+    return true;
+  }
+}
 const keepServer = Command.make("keep-server", {
   runtimeFile: Argument.String("runtime-file"),
   pid: Argument.Int("pid"),
@@ -170,7 +185,8 @@ const keepServer = Command.make("keep-server", {
       const runtimeJson = NodeFS.existsSync(runtimeFile)
         ? NodeFS.readFileSync(runtimeFile, "utf8")
         : "";
-      if (!keepsRunningServer(runtimeJson, pid, packageJson.version)) process.exitCode = 1;
+      if (!keepsRunningServer(runtimeJson, pid, packageJson.version, matchesBuild(pid)))
+        process.exitCode = 1;
     }),
   ),
 );

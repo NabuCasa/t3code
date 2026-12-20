@@ -3,6 +3,8 @@
 // as the upstream sent them. The session's T3 bearer stops here; the upstream's own token is
 // added here and goes nowhere else.
 import { mcpServerVariableRecord, type ThreadId } from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as Shared from "./SharedMcp.ts";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -87,7 +89,12 @@ const isHandshake = (body: Uint8Array) => {
   return Option.isSome(message) && ["initialize", "server/discover"].includes(message.value.method);
 };
 
-const makeHandler = Effect.gen(function* () {
+// Only the private, in-process router can supply this binding.
+export const sharedResolver = Context.Reference<
+  ((key: string) => Effect.Effect<McpGateway.GatewayScope | undefined>) | undefined
+>("t3/mcp/sharedResolver", { defaultValue: () => undefined });
+
+export const makeHandler = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
   const registry = yield* McpSessionRegistry.McpSessionRegistry;
   const gateway = yield* McpGateway.McpGateway;
@@ -100,10 +107,10 @@ const makeHandler = Effect.gen(function* () {
    * recorded when a session is prepared; settings or the thread's switches may have changed since.
    */
   const stillAllowed = Effect.fn("McpGatewayHttp.stillAllowed")(
-    function* (threadId: ThreadId, upstream: McpGateway.McpGatewayUpstream) {
+    function* (threadId: ThreadId, upstream: McpGateway.McpGatewayUpstream, shared: boolean) {
       return gatewayStillAllows(
         yield* settings.getSettings,
-        yield* projections.getThreadShell(threadId),
+        shared ? { projectId: null } : yield* projections.getThreadShell(threadId),
         upstream,
       );
     },
@@ -113,6 +120,8 @@ const makeHandler = Effect.gen(function* () {
   const notices = yield* McpSignInNotices.McpSignInNotices;
 
   return Effect.gen(function* () {
+    const shared = yield* sharedResolver;
+    const resolve = shared ?? registry.resolve;
     const request = yield* HttpServerRequest.HttpServerRequest;
     // The transport allows no browser Origin; refuse it before credentials, as the MCP spec requires.
     if (request.headers.origin !== undefined) return HttpServerResponse.empty({ status: 403 });
@@ -128,7 +137,7 @@ const makeHandler = Effect.gen(function* () {
     // Only a provider session's own credential: outside MCP clients and linked environments
     // authenticate to /mcp, never to a user's upstreams.
     const bearer = parseBearerToken(request) ?? "";
-    const scope = yield* registry.resolve(bearer);
+    const scope = yield* resolve(bearer);
     if (scope === undefined) {
       yield* Effect.logWarning("mcp-gateway.refused", { server: name, reason: "credential" });
       return HttpServerResponse.jsonUnsafe(
@@ -145,9 +154,30 @@ const makeHandler = Effect.gen(function* () {
         },
       );
     }
+    if (!shared && name.startsWith("~")) {
+      const headers: Record<string, string> = {};
+      for (const [key, value] of Object.entries(request.headers)) {
+        if (value !== undefined && (isForwardedRequestHeader(key) || key === SESSION_HEADER))
+          headers[key] = value;
+      }
+      const payload =
+        method === "POST"
+          ? yield* readBounded(request).pipe(
+              Effect.catchTags({ RequestTooLarge: () => Effect.undefined }),
+            )
+          : undefined;
+      if (method === "POST" && !payload) return HttpServerResponse.empty({ status: 413 });
+      return yield* Shared.forwardShared(
+        name.slice(1),
+        scope.thread.providerSessionId,
+        method,
+        headers,
+        payload,
+      );
+    }
     const route = yield* gateway.upstream(scope, name);
     const allowed =
-      route !== undefined && (yield* stillAllowed(scope.thread.threadId, route.upstream));
+      route !== undefined && (yield* stillAllowed(scope.thread.threadId, route.upstream, !!shared));
     if (route === undefined || !allowed) {
       yield* Effect.logWarning("mcp-gateway.refused", {
         threadId: scope.thread.threadId,
@@ -216,12 +246,12 @@ const makeHandler = Effect.gen(function* () {
      * resolves to this session, the route is still current, and settings still allow it.
      */
     const authorized = Effect.gen(function* () {
-      const current = yield* registry.resolve(bearer);
+      const current = yield* resolve(bearer);
       return (
         current?.thread.providerSessionId === scope.thread.providerSessionId &&
         current.thread.threadId === scope.thread.threadId &&
         (yield* route.active) &&
-        (yield* stillAllowed(scope.thread.threadId, upstream))
+        (yield* stillAllowed(scope.thread.threadId, upstream, !!shared))
       );
     });
     const revokedResponse = HttpServerResponse.empty({ status: 404 });
@@ -240,7 +270,7 @@ const makeHandler = Effect.gen(function* () {
       Effect.gen(function* () {
         route.setSignInRequired(true);
         // Startup failures live in Settings. Only a failed call mid-turn needs a chat prompt.
-        if (body !== undefined && !isHandshake(body)) {
+        if (!shared && body !== undefined && !isHandshake(body)) {
           yield* notices.announce(scope.thread.threadId, name);
         }
         return refuse(
