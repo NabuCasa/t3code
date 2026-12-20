@@ -3,6 +3,14 @@
 # (dependency install, Chromium) lives in update-content.sh.
 set -euo pipefail
 
+# Volume mounts (pnpm store, node_modules) and the directories docker creates
+# for them arrive root-owned. The Vite+ installer needs a writable cache.
+for dir in "$HOME/.cache" "$HOME/.cache/pnpm" node_modules; do
+  if [ -d "$dir" ] && [ "$(stat -c %U "$dir")" != "$(id -un)" ]; then
+    sudo chown "$(id -un):$(id -gn)" "$dir"
+  fi
+done
+
 # The Vite+ CLI is the repo task runner (vp i, vp run dev, vp test run).
 # Download to a file first: a curl failure inside $( ) would yield an empty
 # script and a false success. VP_NODE_MANAGER=no skips the installer's node
