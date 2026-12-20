@@ -1,3 +1,4 @@
+import { HostAccess, useHostRoute } from "./HostAccess";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { SessionPermissions } from "./SessionPermissions";
@@ -21,6 +22,7 @@ import {
 } from "@t3tools/contracts";
 import {
   connectionRoutes,
+  routeHttpBaseUrl,
   hasSavedBearerRoute,
   connectionErrorText,
   connectionStatusText,
@@ -174,6 +176,8 @@ export function SavedBackendListRow({
   const messages = useMessages();
   const gt = useGT();
   const [routesOpen, setRoutesOpen] = useState(initialRoutesOpen);
+  const runtimeId = useHostRoute(connectionRoutes(environment.entry).map(routeHttpBaseUrl));
+  const [hostOpen, setHostOpen] = useState(false);
   const [permissionsOpen, setPermissionsOpen] = useState(false);
   const [diagnosisOpen, setDiagnosisOpen] = useState(false);
   const [renameOpen, setRenameOpen] = useState(false);
@@ -282,7 +286,7 @@ export function SavedBackendListRow({
       label={environment.label}
       dimmed={!enabled}
       subtitle={
-        <span className="flex min-w-0 items-center gap-1">
+        <span className="flex min-w-0 flex-wrap items-center gap-1">
           <Tooltip>
             {/* The status can change while the tooltip is open, and base-ui only
                 re-measures the popup when the trigger's payload changes. */}
@@ -352,6 +356,30 @@ export function SavedBackendListRow({
               )}
             />
           </button>
+          {runtimeId ? (
+            <>
+              {" "}
+              <span aria-hidden className="shrink-0">
+                ·
+              </span>
+              <button
+                type="button"
+                aria-expanded={hostOpen}
+                aria-controls={`host-access-${environmentId}`}
+                onClick={() => setHostOpen((open) => !open)}
+                className="inline-flex shrink-0 items-center gap-0.5 rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+              >
+                <T>Host access</T>
+                <ChevronRightIcon
+                  aria-hidden
+                  className={cn(
+                    "size-3 shrink-0 transition-transform duration-150 motion-reduce:transition-none",
+                    hostOpen && "rotate-90",
+                  )}
+                />
+              </button>
+            </>
+          ) : null}{" "}
         </span>
       }
       below={
@@ -388,6 +416,11 @@ export function SavedBackendListRow({
               onAddRoute={() => onAddRoute(environment)}
             />
           )}
+          {runtimeId && hostOpen ? (
+            <div id={`host-access-${environmentId}`} className="mt-2 border-t border-border/50">
+              <HostAccess key={runtimeId} runtimeId={runtimeId} />
+            </div>
+          ) : null}
           {permissionsOpen && (
             <div
               id={`remote-permissions-${environmentId}`}

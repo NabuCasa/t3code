@@ -1,3 +1,4 @@
+import { HostAccess, useHostRoute } from "./HostAccess";
 import { Atom, AsyncResult } from "effect/reactivity";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 import { useState } from "react";
@@ -90,6 +91,137 @@ async function expectDefaultModeAfterReopen() {
 }
 
 describe("AddEnvironmentDialog", () => {
+  it("attaches only the selected container and passes the resulting code to pairing", async () => {
+    mocks.connectPairing.mockClear();
+    const pairing = { host: "http://127.0.0.1:47821", pairingCode: "test-code" };
+    const attachDevcontainer = vi.fn(async (_id: string) => pairing);
+    using _bridge = stubGlobal("desktopBridge", {
+      discoverDevcontainers: async () => [
+        {
+          id: "a".repeat(64),
+          folder: "/projects/tunnel",
+          workspace: "/workspaces/tunnel",
+          user: "vscode",
+          running: true,
+        },
+        {
+          id: "b".repeat(64),
+          folder: "/projects/stopped",
+          workspace: "/workspaces/stopped",
+          user: "node",
+          running: false,
+        },
+      ],
+      attachDevcontainer,
+    });
+    await using _screen = await render(<Owner />);
+    await userEvent.click(page.getByRole("button", { name: "Add environment" }));
+    await userEvent.click(page.getByRole("button", { name: /Devcontainer/ }));
+    await expect.element(page.getByRole("button", { name: "Start and attach" })).toBeVisible();
+    expect(attachDevcontainer).not.toHaveBeenCalled();
+    await userEvent.click(page.getByRole("button", { name: "Attach", exact: true }));
+    expect(attachDevcontainer).toHaveBeenCalledWith("a".repeat(64), false);
+    await vi.waitFor(() => expect(mocks.connectPairing).toHaveBeenCalledWith(pairing));
+  });
+
+  it("selects an existing folder without creation and grants GitHub only on explicit attach", async () => {
+    const row = {
+      id: "d".repeat(64),
+      folder: "/projects/pilot",
+      workspace: "/workspaces/pilot",
+      user: "vscode",
+      running: true,
+    };
+    const create = vi.fn(async () => row);
+    const share = vi.fn(async () => true);
+    const grant = { name: "logs", pin: "pinned" };
+    const attach = vi.fn(async (_id: string, _github: boolean) => ({
+      host: "http://127.0.0.1:45678",
+      pairingCode: "test-code",
+    }));
+    using _bridge = stubGlobal("desktopBridge", {
+      discoverDevcontainers: async () => [row],
+      openDevcontainerFolder: create,
+      listHostMcp: async () => [grant],
+      shareHostMcp: share,
+      pickFolder: async () => row.folder,
+      attachDevcontainer: attach,
+    });
+    await using _screen = await render(<Owner />);
+    await userEvent.click(page.getByRole("button", { name: "Add environment" }));
+    await userEvent.click(page.getByRole("button", { name: /Devcontainer/ }));
+    await userEvent.click(page.getByRole("button", { name: "Open folder…" }));
+    expect(create).not.toHaveBeenCalled();
+    const checkbox = page.getByRole("checkbox", { name: "Share host GitHub CLI access" });
+    await expect.element(checkbox).not.toBeChecked();
+    (checkbox.element() as HTMLElement).focus();
+    await userEvent.keyboard(" ");
+    await expect.element(checkbox).toBeChecked();
+    const mcp = page.getByRole("checkbox", { name: "host-logs" });
+    (mcp.element() as HTMLElement).focus();
+    await userEvent.keyboard(" ");
+    await expect.element(mcp).toBeChecked();
+    expect(share).not.toHaveBeenCalled();
+    expect(attach).not.toHaveBeenCalled();
+    await userEvent.click(page.getByRole("button", { name: "Attach", exact: true }));
+    expect(attach).toHaveBeenCalledWith(row.id, true);
+    await vi.waitFor(() => expect(share).toHaveBeenCalledWith(row.id, [grant]));
+  });
+
+  it("identifies host access by the matching loopback route only", async () => {
+    using _bridge = stubGlobal("desktopBridge", {
+      listHostRoutes: async () => [{ id: "box", host: "http://127.0.0.1:4000" }],
+    });
+    function Match() {
+      const matched = useHostRoute(["https://other", "http://127.0.0.1:4000/"]);
+      const unrelated = useHostRoute(["http://127.0.0.1:5000"]);
+      return (
+        <div>
+          {matched}/{unrelated ?? "unrelated"}
+        </div>
+      );
+    }
+    await using _screen = await render(<Match />);
+    await expect.element(page.getByText("box/unrelated")).toBeVisible();
+  });
+
+  it("shares only a selected host server and allows revoking it without reattaching", async () => {
+    const grant = { name: "logs", pin: "pinned" };
+    let shared: readonly (typeof grant)[] = [];
+    const update = vi.fn(async (_id: string, next: readonly (typeof grant)[]) => {
+      shared = next;
+      return true;
+    });
+    const attach = vi.fn();
+    using _bridge = stubGlobal("desktopBridge", {
+      discoverDevcontainers: async () => [
+        {
+          id: "box",
+          sandbox: "test",
+          user: "agent",
+          workspace: "/workspace",
+          folder: "sbx · test",
+          running: true,
+          shared,
+        },
+      ],
+      attachDevcontainer: attach,
+      listHostMcp: async () => [grant],
+      shareHostMcp: update,
+    });
+    await using _screen = await render(<HostAccess runtimeId="box" />);
+    const option = page.getByRole("checkbox", { name: "host-logs" });
+    await expect.element(option).not.toBeChecked();
+    (option.element() as HTMLElement).focus();
+    await userEvent.keyboard(" ");
+    await expect.element(option).toBeChecked();
+    expect(update).toHaveBeenCalledWith("box", [grant]);
+    await userEvent.click(page.getByRole("button", { name: "Revoke host MCP" }));
+    await expect.element(option).not.toBeChecked();
+    expect(update).toHaveBeenLastCalledWith("box", []);
+    expect(attach).not.toHaveBeenCalled();
+  });
+
   it("pairs with a machine chosen elsewhere only if it answers as that machine", async () => {
     using _bridge = setup();
     const vm = EnvironmentId.make("vm");
