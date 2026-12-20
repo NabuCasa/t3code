@@ -177,13 +177,15 @@ export const makeHandler = Effect.gen(function* () {
         current.thread.threadId !== scope.thread.threadId
       )
         return HttpServerResponse.empty({ status: 401 });
+      const attached = yield* gateway.sharedLifetime(scope);
+      if (!attached) return HttpServerResponse.empty({ status: 401 });
       return yield* Shared.forwardShared(
         name.slice(1),
         scope.thread.providerSessionId,
         method,
         headers,
         payload,
-        current.revoked,
+        current.revoked ? AbortSignal.any([current.revoked, attached]) : attached,
       );
     }
     const route = yield* gateway.upstream(scope, name);

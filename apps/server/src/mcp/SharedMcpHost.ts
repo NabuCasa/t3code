@@ -53,9 +53,11 @@ export const makeSharedHost = Effect.gen(function* () {
   return {
     list: async () => (await runChannel(eligible)).map((s) => s.grant),
     open: async (grants: Shared.Grant[]) => {
-      const selected = (await runChannel(eligible)).filter(({ grant }) =>
-        grants.some((g) => g.name === grant.name && g.pin === grant.pin),
-      );
+      const approved = async () =>
+        (await runChannel(eligible)).filter(({ grant }) =>
+          grants.some((g) => g.name === grant.name && g.pin === grant.pin),
+        );
+      const selected = await approved();
       if (!selected.length || selected.length !== grants.length)
         throw new Error("Approval expired");
       // Mark each binding busy through response consumption, including SSE.
@@ -80,31 +82,41 @@ export const makeSharedHost = Effect.gen(function* () {
         }
         const threadId = ThreadId.make(NodeCrypto.randomUUID());
         const providerSessionId = NodeCrypto.randomUUID();
-        const scope = Promise.resolve(cleanup)
-          .then(() =>
-            runChannel(
-              gateway.route({
-                enabled: true,
-                threadId,
-                providerInstanceId: ProviderInstanceId.make("shared"),
-                credentialId: providerSessionId,
-                endpoint: "http://localhost/mcp",
-                authorizationHeader: "",
-                tools: agentTools(
-                  selected.map((s) => s.server),
-                  [],
-                ),
-              }),
-            ),
-          )
-          .then(() => ({ thread: { threadId, providerSessionId } }));
+        const scope = Promise.resolve(cleanup).then(() => ({
+          thread: { threadId, providerSessionId },
+        }));
         const binding = { scope, users: 1 };
         sessions.set(key, binding);
         return binding;
       };
       const resolve = (key: string) =>
         Effect.acquireRelease(
-          Effect.sync(() => acquire(key)),
+          Effect.sync(() => {
+            const binding = acquire(key);
+            if (binding) {
+              // Serialize refreshes with disposal. route preserves sessions for unchanged transports.
+              binding.scope = binding.scope.then(async (scope) => {
+                // A temporary settings failure must deny this request without poisoning later refreshes.
+                const current = await approved().catch(() => []);
+                await runChannel(
+                  gateway.route({
+                    enabled: true,
+                    threadId: scope.thread.threadId,
+                    providerInstanceId: ProviderInstanceId.make("shared"),
+                    credentialId: scope.thread.providerSessionId,
+                    endpoint: "http://localhost/mcp",
+                    authorizationHeader: "",
+                    tools: agentTools(
+                      current.map((s) => s.server),
+                      [],
+                    ),
+                  }),
+                );
+                return scope;
+              });
+            }
+            return binding;
+          }),
           (binding) =>
             Effect.sync(() => {
               if (binding && --binding.users === 0 && !closed) {

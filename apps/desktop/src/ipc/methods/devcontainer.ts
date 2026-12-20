@@ -67,6 +67,7 @@ export const shareHostMcp = DesktopIpc.makeIpcMethod({
   handler: Effect.fn("desktop.mcp.share")(function* ({ id, grants }) {
     const env = yield* DesktopEnvironment;
     const store = yield* DesktopConnectionCatalogStore;
+    Docker.reduceHostMcp(id, grants);
     const raw = yield* store.get.pipe(Effect.mapError(failure));
     if (Option.isNone(raw))
       return yield* new DevcontainerError({ message: "No saved environment." });

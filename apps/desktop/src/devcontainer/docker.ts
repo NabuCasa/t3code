@@ -73,7 +73,7 @@ export function parseContainer(row: Inspection): DesktopDevcontainer | undefined
   }
   const f = forwards.get(row.id);
   return {
-    github: f?.github ?? false,
+    github: f?.github ?? unavailable.get(row.id)?.github ?? false,
     ports: f?.apps.map((a) => ({ remote: a.remotePort, local: a.port })) ?? [],
     id: row.id,
     folder: row.folder,
@@ -117,7 +117,7 @@ export async function discover() {
   });
   return [...dockerRows.flatMap((row) => parseContainer(row) ?? []), ...boxes].map((row) => ({
     ...row,
-    shared: forwards.get(row.id)?.grants ?? [],
+    shared: forwards.get(row.id)?.grants ?? unavailable.get(row.id)?.grants ?? [],
     activeMcp: Runtime.active(row.id),
   }));
 }
@@ -267,6 +267,26 @@ function startMcp(f: Forward) {
     void reconnectMcp(f).catch(() => undefined);
   }, 30000).unref();
 }
+// Drop live permissions before any fallible keyring access. Additions wait for commit.
+export function reduceHostMcp(id: string, requested: readonly DesktopGrant[]) {
+  const f = forwards.get(id);
+  const route = f ?? unavailable.get(id);
+  if (!route?.grants || (f && !f.saved)) return;
+  const retained = eligibleGrants(route.grants, requested);
+  if (retained.length === route.grants.length) return;
+  route.grants = retained;
+  if (f) {
+    revokeShare(id);
+    startMcp(f);
+    void reconnectMcp(f).catch(() => undefined);
+  }
+}
+function offlineReduction(id: string, grants: readonly DesktopGrant[]) {
+  const offline = unavailable.get(id);
+  if (!offline || !sameGrants(grants, eligibleGrants(grants, offline.grants ?? [])))
+    throw new Error("Save this environment before changing host access.");
+  return offline;
+}
 export async function catalogWithMcp(
   raw: string,
   stateDir: string,
@@ -274,7 +294,10 @@ export async function catalogWithMcp(
   grants: readonly DesktopGrant[],
 ) {
   const f = forwards.get(id);
-  if (!f?.saved) throw new Error("Save this environment before changing host access.");
+  if (!f?.saved) {
+    offlineReduction(id, grants);
+    return withRoutes(raw, { id, grants });
+  }
   const additions = grants.filter(
     (g) => !f.grants.some((old) => old.name === g.name && old.pin === g.pin),
   );
@@ -287,7 +310,12 @@ export async function catalogWithMcp(
 }
 export async function setHostMcp(stateDir: string, id: string, grants: readonly DesktopGrant[]) {
   const f = forwards.get(id);
-  if (!f?.saved) throw new Error("Save this environment before changing host access.");
+  if (!f?.saved) {
+    const offline = offlineReduction(id, grants);
+    offline.grants = grants;
+    return;
+  }
+  if (sameGrants(f.grants, grants) && f.stateDir === stateDir) return;
   revokeShare(id);
   f.stateDir = stateDir;
   f.grants = grants;
@@ -389,10 +417,10 @@ async function listener(
     child.stdin.on("error", destroy);
     child.stdout.on("error", destroy);
     child.stderr.on("error", destroy);
-    if (sandbox) {
+    if (beforeConnect) {
       try {
         await Runtime.connected(child);
-        await Runtime.verify(target);
+        if (sandbox) await Runtime.verify(target);
       } catch (error) {
         const route = forwards.get(id);
         if (route) route.started = "";
@@ -509,11 +537,15 @@ const unavailable = new Map<string, Route>();
 export function withRoutes(raw: string, change?: { id: string; grants: readonly DesktopGrant[] }) {
   const catalog: Catalog = JSON.parse(raw);
   const routes: Route[] = [];
-  for (const route of unavailable.values()) {
-    if (hasProfile(catalog, route.port) && !forwards.has(route.id)) routes.push(route);
-    else unavailable.delete(route.id);
-  }
   let changed = false;
+  for (const route of unavailable.values()) {
+    if (hasProfile(catalog, route.port) && !forwards.has(route.id)) {
+      if (change?.id === route.id) {
+        changed = true;
+        routes.push({ ...route, grants: change.grants });
+      } else routes.push(route);
+    } else unavailable.delete(route.id);
+  }
   for (const f of forwards.values()) {
     const { id, port, remotePort, github } = f;
     if (hasProfile(catalog, port)) {
@@ -667,20 +699,25 @@ async function setupGithub(f: Forward, target: DesktopDevcontainer) {
 
 // Resolve environment addresses in the main process. Labels and checkout paths are mutable.
 export function hostRoutes() {
-  return [...forwards.values()]
-    .filter((f) => f.saved)
-    .map((f) => ({ id: f.id, host: "http://127.0.0.1:" + f.port }));
+  return [...Array.from(forwards.values()).filter((f) => f.saved), ...unavailable.values()].map(
+    (f) => ({ id: f.id, host: "http://127.0.0.1:" + f.port }),
+  );
 }
 export async function setHostGithub(id: string, enabled: boolean) {
   const f = forwards.get(id);
+  const offline = unavailable.get(id);
+  if (!enabled && !f && offline && !offline.sandbox) {
+    offline.github = false;
+    return;
+  }
   if (!f?.saved || f.sandbox) throw new Error("Devcontainer unavailable.");
-  if (f.checking) await f.checking.catch(() => undefined);
   if (!enabled) {
     f.github = false;
     f.stopGithub?.();
     f.stopGithub = undefined;
     return;
   }
+  if (f.checking) await f.checking.catch(() => undefined);
   const row = (await inspections()).find((r) => r.id === id);
   const target = row && parseContainer(row);
   if (!target?.running || forwards.get(id) !== f) throw new Error("Devcontainer unavailable.");
@@ -710,10 +747,9 @@ export async function attach(id: string, archiveVersion: string, github = false)
     archiveVersion,
   );
   if (forward.checking) await forward.checking.catch(() => undefined);
-  if (!forward.pilot || forward.sandbox) {
-    forward.pilot = true;
-    forward.started = "";
-  }
+  // An explicit attach also repairs a backend that exited inside a running container.
+  forward.pilot = true;
+  forward.started = "";
   if (forward.github !== github) {
     forward.stopGithub?.();
     forward.stopGithub = undefined;

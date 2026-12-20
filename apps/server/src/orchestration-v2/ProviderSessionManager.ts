@@ -66,7 +66,7 @@ import {
 } from "@t3tools/provider-core/server/mcpSession";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as McpGateway from "../mcp/McpGateway.ts";
-import { withSharedServers } from "../mcp/SharedMcp.ts";
+import { sharedNames, withSharedServers } from "../mcp/SharedMcp.ts";
 import { agentTools, resolveAgentTools } from "../mcp/resolveAgentTools.ts";
 import {
   environmentReferenceNames,
@@ -824,6 +824,7 @@ export const layerWithOptions = (
           if (Option.isNone(mcpGateway)) return tools;
           const routed = yield* mcpGateway.value.route({
             enabled: yield* mcpGatewayEnabled,
+            shared: sharedNames().length > 0,
             providerInstanceId,
             threadId,
             credentialId: credential.providerSessionId,

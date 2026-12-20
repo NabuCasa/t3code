@@ -2,10 +2,13 @@ import * as NodeNet from "node:net";
 import * as Runtime from "./runtime.ts";
 import { describe, it, expect, vi } from "vite-plus/test";
 import {
+  hostRoutes,
+  reduceHostMcp,
   restoreRoutes,
   closeAll,
   catalogWithMcp,
   setHostMcp,
+  setHostGithub,
   eligibleGrants,
   configuredPorts,
   parseContainer,
@@ -103,6 +106,22 @@ it("keeps offline approvals and port choices through catalog rewrites and persis
       grants,
       apps,
     });
+    expect(hostRoutes()).toContainEqual({ id, host: profiles[0]!.httpBaseUrl });
+    expect(
+      JSON.parse(await catalogWithMcp(saved, "/unused", id, [])).devcontainers[0].grants,
+    ).toEqual([]);
+    reduceHostMcp(id, []);
+    expect(JSON.parse(withRoutes(saved)).devcontainers[0].grants).toEqual([]);
+    closeAll();
+    const dockerId = "a".repeat(64);
+    const occupied = JSON.stringify({
+      profiles,
+      devcontainers: [{ id: dockerId, port, remotePort: 3773, github: true }],
+    });
+    await restoreRoutes(occupied, "0.1.17", "/unused");
+    await setHostGithub(dockerId, false);
+    expect(JSON.parse(withRoutes(occupied)).devcontainers[0].github).toBe(false);
+    closeAll();
     await new Promise<void>((resolve) => listener.close(() => resolve()));
     await restoreRoutes(saved, "0.1.17", "/unused");
     const rewritten = withRoutes(JSON.stringify({ profiles, devcontainers: [{ id, grants: [] }] }));
@@ -110,6 +129,10 @@ it("keeps offline approvals and port choices through catalog rewrites and persis
     await expect(
       catalogWithMcp(rewritten, "/unused", id, [{ name: "logs", pin: "moved" }]),
     ).rejects.toThrow();
+    using revoke = vi.spyOn(Runtime, "revoke");
+    reduceHostMcp(id, [{ name: "new", pin: "not-saved" }]);
+    expect(revoke).toHaveBeenCalledWith(id);
+    expect(JSON.parse(withRoutes(saved)).devcontainers[0].grants).toBeUndefined();
     const revoked = await catalogWithMcp(rewritten, "/unused", id, []);
     await setHostMcp("/unused", id, []);
     expect(JSON.parse(revoked).devcontainers[0].grants).toBeUndefined();

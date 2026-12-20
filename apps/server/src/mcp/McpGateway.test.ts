@@ -814,10 +814,10 @@ it.live("asks for a sign-in when a routed grant is lost, and recovers without a 
 
 it.live("isolates host grants and upstream sessions across guest pipes", () =>
   Effect.gen(function* () {
-    const { services, logs, upstream } = yield* setup;
+    const { services, logs, upstream, gateway } = yield* setup;
     const deps = Layer.succeedContext(services);
     const hostFor = (transport: ResolvedMcpServer["transport"]) =>
-      SharedMcpHost.makeSharedHost.pipe(
+      Effect.all([SharedMcpHost.makeSharedHost, ServerSettings.ServerSettingsService]).pipe(
         Effect.provide(
           Layer.mergeAll(
             deps,
@@ -832,12 +832,12 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
         ),
       );
     if (logs.transport.type !== "http") throw new Error("Expected HTTP fixture");
-    const referenced = yield* hostFor({
+    const [referenced] = yield* hostFor({
       ...logs.transport,
       headers: [{ name: "X-Key", value: "${HOST_KEY}", sensitive: false }],
     });
     assert.deepStrictEqual(yield* Effect.promise(referenced.list), []);
-    const host = yield* hostFor(logs.transport);
+    const [host, settings] = yield* hostFor(logs.transport);
     const grants = yield* Effect.promise(host.list);
     const stale = yield* Effect.promise(() =>
       host.open([{ name: "logs", pin: "old-address" }]).then(
@@ -898,12 +898,26 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
       body: rpc("initialize"),
     });
     assert.strictEqual(unauthorized.status, 401);
+    const attach = (threadId: ThreadId, credentialId: string) =>
+      gateway.route({
+        enabled: false,
+        shared: true,
+        threadId,
+        credentialId,
+        providerInstanceId: claude,
+        endpoint: "http://localhost/mcp",
+        authorizationHeader: "",
+        tools: agentTools([], []),
+      });
+    yield* attach(threadA, "credential-a");
+    yield* attach(threadB, "credential-b");
     const denied = yield* call(guest.handler, "/mcp/up/~other", {
       bearer: "session-a",
       body: rpc("initialize"),
     });
     assert.strictEqual(denied.status, 404);
     assert.deepStrictEqual(upstream.hits, []);
+    yield* attach(threadA, "upload");
     sessions.set("upload", scopeOf(threadA, "upload"));
     const upload = yield* call(guest.handler, "/mcp/up/~logs", {
       bearer: "upload",
@@ -920,9 +934,8 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
     });
     assert.strictEqual(upload.status, 401);
     assert.deepStrictEqual(upstream.hits, []);
-    // oxlint-disable-next-line effecttsgo/abort-controller-in-effect -- Simulate registry revocation independently of the HTTP request fibers.
-    const lifetime = new AbortController();
-    sessions.set("stream", { ...scopeOf(threadA, "stream"), revoked: lifetime.signal });
+    yield* attach(threadA, "stream");
+    sessions.set("stream", scopeOf(threadA, "stream"));
     const viaPipe = yield* call(guest.handler, "/mcp/up/~logs", {
       bearer: "stream",
       body: rpc("initialize"),
@@ -942,8 +955,10 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
       headers: { "mcp-session-id": "upstream-session" },
     }).pipe(Effect.forkChild);
     yield* Effect.promise(() => upstream.stallArrived);
+    yield* gateway.revokeCredential("stream");
+    const detached = yield* call(guest.handler, "/mcp/up/~logs", { bearer: "stream" });
+    assert.strictEqual(detached.status, 401);
     sessions.delete("stream");
-    lifetime.abort();
     assert.isFalse((yield* Fiber.join(stalled)).ok);
     yield* Effect.promise(() => upstream.heldClosed);
     const unaffected = yield* call(guest.handler, "/mcp/up/~logs", {
@@ -983,6 +998,22 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
         body: rpc("tools/list"),
       });
       assert.strictEqual(result.status, status);
+    }
+    yield* settings.updateSettings({
+      mcpServers: {
+        logs: {
+          enabled: true,
+          transport: {
+            ...logs.transport,
+            headers: [{ name: "X-Team", value: "updated", sensitive: false }],
+          },
+        },
+      },
+    });
+    for (const bearer of ["guest", "new-guest"]) {
+      const refreshed = yield* call(a.handle, "/mcp/up/logs", { bearer, body: rpc("initialize") });
+      assert.strictEqual(refreshed.status, 200);
+      assert.strictEqual(upstream.hits.at(-1)?.headers["x-team"], "updated");
     }
     for (let i = 0; i < 257; i++) {
       const next = yield* call(b.handle, "/mcp/up/logs", { bearer: "rotation-" + i });
