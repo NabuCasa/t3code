@@ -1,4 +1,7 @@
+import * as NodeProcess from "node:process";
+import * as NodeModule from "node:module";
 import * as NodeNet from "node:net";
+import * as Github from "./github.ts";
 import * as Runtime from "./runtime.ts";
 import { describe, it, expect, vi } from "vite-plus/test";
 import {
@@ -25,6 +28,53 @@ describe("devcontainer discovery", () => {
     metadata: JSON.stringify([{ remoteUser: "node" }, { remoteUser: "vscode" }]),
     mounts: [{ Source: "/projects/app", Destination: "/workspaces/app" }],
   };
+  it("shares one GitHub setup across a retry and recovery, disposing it on revocation", async () => {
+    const listener = NodeNet.createServer();
+    await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
+    const address = listener.address();
+    if (!address || typeof address === "string") throw new Error("Expected TCP listener");
+    const port = address.port;
+    await new Promise<void>((resolve) => listener.close(() => resolve()));
+    const saved = JSON.stringify({
+      profiles: [{ httpBaseUrl: "http://127.0.0.1:" + port }],
+      devcontainers: [{ id: row.id, port, remotePort: 3773, github: true }],
+    });
+    const childProcess = NodeProcess.getBuiltinModule("child_process");
+    const docker = vi
+      .spyOn(childProcess, "execFile")
+      .mockImplementation((_cmd, args, _options, done) => {
+        if (!done || !Array.isArray(args)) throw new Error("Unexpected Docker command");
+        done(null, args[0] === "ps" ? row.id : JSON.stringify({ ...row, state: "running" }), "");
+        return new childProcess.ChildProcess();
+      });
+    NodeModule.syncBuiltinESMExports();
+    using launch = vi.spyOn(Runtime, "execute").mockResolvedValue('{"remotePort":3773}');
+    const pending = Promise.withResolvers<() => void>();
+    using share = vi
+      .spyOn(Github, "shareGithub")
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockReturnValue(pending.promise);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await restoreRoutes(saved, "0.1.17", "/unused");
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(share).toHaveBeenCalledTimes(2);
+      await restoreRoutes(saved, "0.1.17", "/unused");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(launch).toHaveBeenCalledTimes(2);
+      expect(share).toHaveBeenCalledTimes(2);
+      await setHostGithub(row.id, false);
+      const stop = vi.fn();
+      pending.resolve(stop);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stop).toHaveBeenCalledTimes(1);
+    } finally {
+      closeAll();
+      vi.useRealTimers();
+      docker.mockRestore();
+      NodeModule.syncBuiltinESMExports();
+    }
+  });
   it("uses the last configured remote user and only exact workspace mounts", () => {
     expect(parseContainer(row)).toMatchObject({
       user: "vscode",

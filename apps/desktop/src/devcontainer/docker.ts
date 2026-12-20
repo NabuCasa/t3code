@@ -343,6 +343,7 @@ interface Forward extends Listener {
   preferred: NonNullable<Route["apps"]>;
   retry?: NodeJS.Timeout;
   githubRetry?: NodeJS.Timeout;
+  githubSetup?: Promise<void>;
   pilot: boolean;
   sandbox?: string;
   id: string;
@@ -677,7 +678,13 @@ function retryGithub(f: Forward, target: DesktopDevcontainer) {
       void setupGithub(f, target).catch(() => retryGithub(f, target));
   }, 30000).unref();
 }
-async function setupGithub(f: Forward, target: DesktopDevcontainer) {
+// Backend recovery and a scheduled retry must not create competing brokers.
+function setupGithub(f: Forward, target: DesktopDevcontainer) {
+  return (f.githubSetup ??= startGithub(f, target).finally(() => {
+    delete f.githubSetup;
+  }));
+}
+async function startGithub(f: Forward, target: DesktopDevcontainer) {
   if (f.githubRetry) clearTimeout(f.githubRetry);
   delete f.githubRetry;
   f.stopGithub?.();
