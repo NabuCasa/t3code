@@ -56,7 +56,9 @@ it.effect("stores only a token hash, resolves the bearer token, and revokes by t
       new Set(["preview", "orchestration", "worktree", "pull-requests", "issues"]),
     );
 
+    expect(resolved?.revoked?.aborted).toBe(false);
     yield* registry.revokeThread(threadId);
+    expect(resolved?.revoked?.aborted).toBe(true);
     expect(yield* registry.resolve(token)).toBeUndefined();
 
     timestamp += 2_000;

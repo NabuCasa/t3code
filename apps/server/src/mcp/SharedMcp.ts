@@ -39,18 +39,24 @@ export const forwardShared = Effect.fn("SharedMcp.forward")(function* (
   method: string,
   headers: Record<string, string>,
   body: Uint8Array | undefined,
+  revoked: AbortSignal | undefined,
 ) {
   const current = guest;
   if (!current?.names.includes(name)) return HttpServerResponse.empty({ status: 404 });
   const request = yield* Effect.acquireRelease(
     Effect.try({
-      try: () =>
-        current.session.request({
-          ...headers,
-          ":method": method,
-          ":path": "/" + name,
-          "x-provider": NodeCrypto.createHash("sha256").update(provider).digest("hex"),
-        }),
+      try: () => {
+        revoked?.throwIfAborted();
+        return current.session.request(
+          {
+            ...headers,
+            ":method": method,
+            ":path": "/" + name,
+            "x-provider": NodeCrypto.createHash("sha256").update(provider).digest("hex"),
+          },
+          revoked ? { signal: revoked } : {},
+        );
+      },
       catch: () => ({ _tag: "Disconnected" as const }),
     }),
     (r) =>
@@ -61,7 +67,11 @@ export const forwardShared = Effect.fn("SharedMcp.forward")(function* (
   request.on("error", () => request.destroy());
   const [response] = yield* Effect.tryPromise({
     try: async () => {
-      const ready = NodeEvents.EventEmitter.once(request, "response");
+      const ready = NodeEvents.EventEmitter.once(
+        request,
+        "response",
+        revoked ? { signal: revoked } : {},
+      );
       request.end(body);
       return await ready;
     },

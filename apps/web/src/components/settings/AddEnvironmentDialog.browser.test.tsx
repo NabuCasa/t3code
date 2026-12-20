@@ -185,6 +185,17 @@ describe("AddEnvironmentDialog", () => {
     await expect.element(page.getByText("box/unrelated")).toBeVisible();
   });
 
+  it("revokes saved access by ID when a stopped sandbox is absent from discovery", async () => {
+    const update = vi.fn(async () => true);
+    using _bridge = stubGlobal("desktopBridge", {
+      discoverDevcontainers: async () => [],
+      shareHostMcp: update,
+    });
+    await using _screen = await render(<HostAccess runtimeId="stopped" />);
+    await userEvent.click(page.getByRole("button", { name: "Revoke host MCP" }));
+    expect(update).toHaveBeenCalledWith("stopped", []);
+  });
+
   it("shares only a selected host server and allows revoking it without reattaching", async () => {
     const grant = { name: "logs", pin: "pinned" };
     let shared: readonly (typeof grant)[] = [];

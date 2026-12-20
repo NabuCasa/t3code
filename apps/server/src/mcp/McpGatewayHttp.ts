@@ -1,3 +1,4 @@
+import type * as Scope from "effect/Scope";
 // /mcp/up/<name>: a verbatim relay to the upstream a session was routed to (McpGateway).
 // Only the bytes pass through, never T3's schemas, so foreign payloads and SSE reach the agent
 // as the upstream sent them. The session's T3 bearer stops here; the upstream's own token is
@@ -91,7 +92,8 @@ const isHandshake = (body: Uint8Array) => {
 
 // Only the private, in-process router can supply this binding.
 export const sharedResolver = Context.Reference<
-  ((key: string) => Effect.Effect<McpGateway.GatewayScope | undefined>) | undefined
+  | ((key: string) => Effect.Effect<McpGateway.GatewayScope | undefined, never, Scope.Scope>)
+  | undefined
 >("t3/mcp/sharedResolver", { defaultValue: () => undefined });
 
 export const makeHandler = Effect.gen(function* () {
@@ -167,12 +169,21 @@ export const makeHandler = Effect.gen(function* () {
             )
           : undefined;
       if (method === "POST" && !payload) return HttpServerResponse.empty({ status: 413 });
+      const current = yield* registry.resolve(bearer);
+      if (
+        !current ||
+        current.revoked?.aborted ||
+        current.thread.providerSessionId !== scope.thread.providerSessionId ||
+        current.thread.threadId !== scope.thread.threadId
+      )
+        return HttpServerResponse.empty({ status: 401 });
       return yield* Shared.forwardShared(
         name.slice(1),
         scope.thread.providerSessionId,
         method,
         headers,
         payload,
+        current.revoked,
       );
     }
     const route = yield* gateway.upstream(scope, name);

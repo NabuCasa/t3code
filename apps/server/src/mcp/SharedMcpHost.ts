@@ -1,3 +1,4 @@
+import { environmentReferenceNames } from "./mcpEnvironmentReferences.ts";
 import * as Shared from "./SharedMcp.ts";
 import { resolveAgentTools, agentTools } from "./resolveAgentTools.ts";
 import { ServerConfig } from "../config.ts";
@@ -33,6 +34,7 @@ export const makeSharedHost = Effect.gen(function* () {
         server.name.length > 43 ||
         server.transport.type !== "http" ||
         server.transport.url.includes("${") ||
+        environmentReferenceNames([server]).length > 0 ||
         !(yield* oauth.holdsToken(server))
       )
         continue;
@@ -56,33 +58,65 @@ export const makeSharedHost = Effect.gen(function* () {
       );
       if (!selected.length || selected.length !== grants.length)
         throw new Error("Approval expired");
-      const sessions = new Map<string, Promise<McpGateway.GatewayScope>>();
+      // Mark each binding busy through response consumption, including SSE.
+      type Binding = { scope: Promise<McpGateway.GatewayScope>; users: number };
+      const sessions = new Map<string, Binding>();
+      const forget = async (binding: Binding) =>
+        runChannel(gateway.forgetThread((await binding.scope).thread.threadId));
       let closed = false;
+      const acquire = (key: string) => {
+        if (closed) return;
+        const found = sessions.get(key);
+        if (found) {
+          found.users++;
+          return found;
+        }
+        let cleanup: Promise<void> | undefined;
+        if (sessions.size >= 256) {
+          const idle = [...sessions].find(([, entry]) => entry.users === 0);
+          if (!idle) return;
+          sessions.delete(idle[0]);
+          cleanup = forget(idle[1]);
+        }
+        const threadId = ThreadId.make(NodeCrypto.randomUUID());
+        const providerSessionId = NodeCrypto.randomUUID();
+        const scope = Promise.resolve(cleanup)
+          .then(() =>
+            runChannel(
+              gateway.route({
+                enabled: true,
+                threadId,
+                providerInstanceId: ProviderInstanceId.make("shared"),
+                credentialId: providerSessionId,
+                endpoint: "http://localhost/mcp",
+                authorizationHeader: "",
+                tools: agentTools(
+                  selected.map((s) => s.server),
+                  [],
+                ),
+              }),
+            ),
+          )
+          .then(() => ({ thread: { threadId, providerSessionId } }));
+        const binding = { scope, users: 1 };
+        sessions.set(key, binding);
+        return binding;
+      };
       const resolve = (key: string) =>
-        Effect.promise(async () => {
-          if (closed) return undefined;
-          const found = sessions.get(key);
-          if (found) return found;
-          if (sessions.size >= 256) return undefined;
-          const threadId = ThreadId.make(NodeCrypto.randomUUID());
-          const providerSessionId = NodeCrypto.randomUUID();
-          const binding = runChannel(
-            gateway.route({
-              enabled: true,
-              threadId,
-              providerInstanceId: ProviderInstanceId.make("shared"),
-              credentialId: providerSessionId,
-              endpoint: "http://localhost/mcp",
-              authorizationHeader: "",
-              tools: agentTools(
-                selected.map((s) => s.server),
-                [],
-              ),
+        Effect.acquireRelease(
+          Effect.sync(() => acquire(key)),
+          (binding) =>
+            Effect.sync(() => {
+              if (binding && --binding.users === 0 && !closed) {
+                sessions.delete(key);
+                sessions.set(key, binding);
+              }
             }),
-          ).then(() => ({ thread: { threadId, providerSessionId } }));
-          sessions.set(key, binding);
-          return binding;
-        });
+        ).pipe(
+          Effect.flatMap((binding) =>
+            binding ? Effect.promise(() => binding.scope) : Effect.undefined,
+          ),
+        );
       const web = HttpRouter.toWebHandler(
         HttpRouter.add(
           "*",
@@ -98,11 +132,7 @@ export const makeSharedHost = Effect.gen(function* () {
         handle: web.handler,
         dispose: async () => {
           closed = true;
-          await Promise.allSettled(
-            [...sessions.values()].map(async (pending) =>
-              runChannel(gateway.forgetThread((await pending).thread.threadId)),
-            ),
-          );
+          await Promise.allSettled([...sessions.values()].map(forget));
           await web.dispose();
         },
       };

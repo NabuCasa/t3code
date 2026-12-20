@@ -169,15 +169,15 @@ export function HostAccess({ runtimeId }: { runtimeId: string }) {
                 ) : null}
               </div>
             ))}
-          {runtime.shared?.length ? (
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => share([])}>
-              <T>Revoke host MCP</T>
-            </Button>
-          ) : null}
         </div>
       ) : (
         <p>{busy ? <T>Waiting for the environment…</T> : gt`Host access unavailable`}</p>
       )}
+      {runtime?.shared?.length || (!runtime && !busy) ? (
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => share([])}>
+          <T>Revoke host MCP</T>
+        </Button>
+      ) : null}
       {runtime && !runtime.sandbox && window.desktopBridge?.setHostGithub ? (
         <div className="space-y-1">
           <label className="flex items-center gap-2">

@@ -226,7 +226,7 @@ const scopeOf = (threadId: ThreadId, providerSessionId: string): McpThreadInvoca
 });
 
 /** Session bearers as the registry would resolve them. */
-const sessions = new Map<string, McpThreadInvocationScope>([
+const sessions = new Map<string, McpSessionRegistry.SessionScope>([
   ["session-a", scopeOf(threadA, "credential-a")],
   ["session-b", scopeOf(threadB, "credential-b")],
   // Still resolves, but thread A has since been given credential-a.
@@ -816,20 +816,28 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
   Effect.gen(function* () {
     const { services, logs, upstream } = yield* setup;
     const deps = Layer.succeedContext(services);
-    const host = yield* SharedMcpHost.makeSharedHost.pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          deps,
-          registry,
-          FetchHttpClient.layer,
-          McpSignInNotices.layer.pipe(Layer.provide(deps)),
-          ServerSettings.ServerSettingsService.layerTest({
-            mcpGatewayEnabled: true,
-            mcpServers: { logs: { enabled: true, transport: logs.transport } },
-          }),
+    const hostFor = (transport: ResolvedMcpServer["transport"]) =>
+      SharedMcpHost.makeSharedHost.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            deps,
+            registry,
+            FetchHttpClient.layer,
+            McpSignInNotices.layer.pipe(Layer.provide(deps)),
+            ServerSettings.ServerSettingsService.layerTest({
+              mcpGatewayEnabled: true,
+              mcpServers: { logs: { enabled: true, transport } },
+            }),
+          ),
         ),
-      ),
-    );
+      );
+    if (logs.transport.type !== "http") throw new Error("Expected HTTP fixture");
+    const referenced = yield* hostFor({
+      ...logs.transport,
+      headers: [{ name: "X-Key", value: "${HOST_KEY}", sensitive: false }],
+    });
+    assert.deepStrictEqual(yield* Effect.promise(referenced.list), []);
+    const host = yield* hostFor(logs.transport);
     const grants = yield* Effect.promise(host.list);
     const stale = yield* Effect.promise(() =>
       host.open([{ name: "logs", pin: "old-address" }]).then(
@@ -896,21 +904,55 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
     });
     assert.strictEqual(denied.status, 404);
     assert.deepStrictEqual(upstream.hits, []);
+    sessions.set("upload", scopeOf(threadA, "upload"));
+    const upload = yield* call(guest.handler, "/mcp/up/~logs", {
+      bearer: "upload",
+      body: new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            sessions.delete("upload");
+            controller.enqueue(new TextEncoder().encode(rpc("initialize")));
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 },
+      ),
+    });
+    assert.strictEqual(upload.status, 401);
+    assert.deepStrictEqual(upstream.hits, []);
+    // oxlint-disable-next-line effecttsgo/abort-controller-in-effect -- Simulate registry revocation independently of the HTTP request fibers.
+    const lifetime = new AbortController();
+    sessions.set("stream", { ...scopeOf(threadA, "stream"), revoked: lifetime.signal });
     const viaPipe = yield* call(guest.handler, "/mcp/up/~logs", {
-      bearer: "session-a",
+      bearer: "stream",
       body: rpc("initialize"),
     });
     assert.strictEqual(viaPipe.status, 200);
     assert.strictEqual(viaPipe.headers.get("mcp-session-id"), "upstream-session");
     const held = yield* call(guest.handler, "/mcp/up/~logs", {
-      bearer: "session-a",
+      bearer: "stream",
       body: rpc("tools/call", 3, { name: "slow" }),
       headers: { "mcp-session-id": "upstream-session" },
     });
     const first = yield* Effect.promise(() => held.body!.getReader().read());
     assert.isFalse(first.done);
-    pipe.destroy();
+    const stalled = yield* call(guest.handler, "/mcp/up/~logs", {
+      bearer: "stream",
+      body: rpc("tools/call", 4, { name: "stall" }),
+      headers: { "mcp-session-id": "upstream-session" },
+    }).pipe(Effect.forkChild);
+    yield* Effect.promise(() => upstream.stallArrived);
+    sessions.delete("stream");
+    lifetime.abort();
+    assert.isFalse((yield* Fiber.join(stalled)).ok);
     yield* Effect.promise(() => upstream.heldClosed);
+    const unaffected = yield* call(guest.handler, "/mcp/up/~logs", {
+      bearer: "session-b",
+      body: rpc("initialize"),
+    });
+    assert.strictEqual(unaffected.status, 200);
+    yield* Effect.promise(() => unaffected.text());
+    pipe.destroy();
     yield* Effect.promise(() => disconnected.promise);
     assert.deepStrictEqual(Shared.sharedNames(), []);
     assert.deepStrictEqual(
@@ -941,6 +983,11 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
         body: rpc("tools/list"),
       });
       assert.strictEqual(result.status, status);
+    }
+    for (let i = 0; i < 257; i++) {
+      const next = yield* call(b.handle, "/mcp/up/logs", { bearer: "rotation-" + i });
+      assert.strictEqual(next.status, 200);
+      yield* Effect.promise(() => next.text());
     }
     assert.isTrue(upstream.hits.length > 0);
   }),
