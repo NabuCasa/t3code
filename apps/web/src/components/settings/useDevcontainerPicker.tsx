@@ -33,6 +33,7 @@ export function useDevcontainerPicker({
   const discoverContainers = async () => {
     if (!desktopBridge?.discoverDevcontainers) return;
     const session = savedBackendSessionRef.current;
+    setOpeningFolder(false);
     setContainers(null);
     setPendingGrants({});
     onErrorChange(null);
@@ -76,7 +77,7 @@ export function useDevcontainerPicker({
       if (session === savedBackendSessionRef.current)
         onErrorChange(thrownErrorMessage(cause, m) ?? gt`Could not open devcontainer.`);
     } finally {
-      setOpeningFolder(false);
+      if (session === savedBackendSessionRef.current) setOpeningFolder(false);
     }
   };
 

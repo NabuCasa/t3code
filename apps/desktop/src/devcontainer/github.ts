@@ -25,6 +25,7 @@ exec "gh", @ARGV or die "Install GitHub CLI in the devcontainer";
 WRAPPER
 chmod 700 "$bin/gh.next.$$"
 mv "$bin/gh.next.$$" "$bin/gh"
+export T3CODE_GH_WRAPPER_DIR="$bin"
 export PATH="$bin:$PATH"
 umask 022
 `;

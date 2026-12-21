@@ -133,7 +133,8 @@ describe("AddEnvironmentDialog", () => {
       running: true,
     };
     const create = vi.fn(async () => row);
-    const share = vi.fn(async () => true);
+    const sharing = Promise.withResolvers<boolean>();
+    const share = vi.fn(() => sharing.promise);
     const grant = { name: "logs", pin: "pinned" };
     const attach = vi.fn(async (_id: string, _github: boolean) => ({
       host: "http://127.0.0.1:45678",
@@ -166,6 +167,11 @@ describe("AddEnvironmentDialog", () => {
     await userEvent.click(page.getByRole("button", { name: "Attach", exact: true }));
     expect(attach).toHaveBeenCalledWith(row.id, true);
     await vi.waitFor(() => expect(share).toHaveBeenCalledWith(row.id, [grant]));
+    await userEvent.keyboard("{Escape}");
+    await expectDefaultModeAfterReopen();
+    sharing.resolve(true);
+    await expect.element(remoteCard()).toBeEnabled();
+    await expect.element(sshCard()).toBeEnabled();
   });
 
   it("identifies host access by the matching loopback route only", async () => {

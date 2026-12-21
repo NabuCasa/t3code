@@ -98,7 +98,12 @@ function applyLoginShellEnvironment(
     platform,
   );
   if (mergedPath) {
-    env.PATH = mergedPath;
+    // A login shell can put the system gh ahead of the desktop's per-call token broker.
+    const wrapper = env.T3CODE_GH_WRAPPER_DIR;
+    env.PATH =
+      wrapper && env.PATH?.split(":").includes(wrapper)
+        ? mergePathEntries(wrapper, mergedPath, platform)
+        : mergedPath;
   }
   if (shellPath && shellEnvironment.__MISE_DIFF) {
     env.__MISE_DIFF = shellEnvironment.__MISE_DIFF;

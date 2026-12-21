@@ -174,6 +174,8 @@ export function AddEnvironmentDialog({
   const handleOpenChange = (nextOpen: boolean) => {
     if (!nextOpen) {
       savedBackendSessionRef.current += 1;
+      setIsAddingSavedBackend(false);
+      setAttaching(null);
       setSavedBackendMode("remote");
       setSavedBackendHost(prefill?.host ?? "");
       setSavedBackendPairingCode("");
@@ -193,18 +195,15 @@ export function AddEnvironmentDialog({
       label: "",
       ...(expected ? { expectedEnvironmentId: expected.environmentId } : {}),
     });
+    if (session !== savedBackendSessionRef.current) return;
     if (result._tag === "Failure") {
-      if (session === savedBackendSessionRef.current && !isAtomCommandInterrupted(result)) {
+      if (!isAtomCommandInterrupted(result)) {
         onErrorChange(formatDesktopSshConnectionError(squashAtomCommandFailure(result), m));
       }
       setIsAddingSavedBackend(false);
       return;
     }
 
-    if (session !== savedBackendSessionRef.current) {
-      setIsAddingSavedBackend(false);
-      return;
-    }
     handleOpenChange(false);
     toastManager.add({
       type: "success",
@@ -259,10 +258,7 @@ export function AddEnvironmentDialog({
         );
         portSummary = result.portSummary;
         remotePairingInput = { host: result.host, pairingCode: result.pairingCode };
-        if (session !== savedBackendSessionRef.current) {
-          setIsAddingSavedBackend(false);
-          return;
-        }
+        if (session !== savedBackendSessionRef.current) return;
       } else {
         remotePairingInput = parseRemotePairingFields(
           {
@@ -277,10 +273,7 @@ export function AddEnvironmentDialog({
         error instanceof Error
           ? (thrownErrorMessage(error, m) ?? error.message)
           : gt`Failed to add backend.`;
-      if (session !== savedBackendSessionRef.current) {
-        setIsAddingSavedBackend(false);
-        return;
-      }
+      if (session !== savedBackendSessionRef.current) return;
       onErrorChange(message);
       toastManager.add(
         stackedThreadToast({
@@ -298,6 +291,7 @@ export function AddEnvironmentDialog({
       ...remotePairingInput,
       ...(expected ? { expectedEnvironmentId: expected.environmentId } : {}),
     });
+    if (session !== savedBackendSessionRef.current) return;
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result)) {
         const error = squashAtomCommandFailure(result);
@@ -318,15 +312,12 @@ export function AddEnvironmentDialog({
       return;
     }
 
-    if (session !== savedBackendSessionRef.current) {
-      setIsAddingSavedBackend(false);
-      return;
-    }
     const selected = container && pendingGrants[container.id];
     if (container && selected && desktopBridge?.shareHostMcp) {
       try {
         await desktopBridge.shareHostMcp(container.id, selected);
       } catch (cause) {
+        if (session !== savedBackendSessionRef.current) return;
         toastManager.add(
           stackedThreadToast({
             type: "error",
@@ -374,16 +365,12 @@ export function AddEnvironmentDialog({
     try {
       resolved = await desktopBridge.resolveSshHost(target.alias);
     } catch (error) {
-      if (session === savedBackendSessionRef.current) {
-        onErrorChange(formatDesktopSshConnectionError(error, m));
-      }
+      if (session !== savedBackendSessionRef.current) return;
+      onErrorChange(formatDesktopSshConnectionError(error, m));
       setIsAddingSavedBackend(false);
       return;
     }
-    if (session !== savedBackendSessionRef.current) {
-      setIsAddingSavedBackend(false);
-      return;
-    }
+    if (session !== savedBackendSessionRef.current) return;
     if (target.port !== null) resolved = { ...resolved, port: target.port };
     setSavedBackendSshUsername(resolved.username ?? "");
     setSavedBackendSshPort(resolved.port === null ? "" : String(resolved.port));
@@ -529,6 +516,7 @@ export function AddEnvironmentDialog({
   const addRelayRoute = async () => {
     if (relayRouteOffer === null || routeTarget === null) return;
     setIsAddingSavedBackend(true);
+    const session = savedBackendSessionRef.current;
     const result = await registerEnvironment(
       new RelayConnectionRegistration({
         target: new RelayConnectionTarget({
@@ -537,6 +525,7 @@ export function AddEnvironmentDialog({
         }),
       }),
     );
+    if (session !== savedBackendSessionRef.current) return;
     setIsAddingSavedBackend(false);
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result)) {
