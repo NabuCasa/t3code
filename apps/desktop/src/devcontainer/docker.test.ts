@@ -111,6 +111,23 @@ describe("devcontainer discovery", () => {
       [8080, false],
     ]);
   });
+  it("honors numeric ranges and merges exact port policies across metadata entries", () => {
+    const metadata = JSON.stringify([
+      {
+        forwardPorts: [3000, 3001, 3002, 4001],
+        portsAttributes: {
+          "3000-3002": { onAutoForward: "ignore" },
+          "3001": { requireLocalPort: true },
+          "4000-4010": { requireLocalPort: true },
+        },
+      },
+      { portsAttributes: { "3001": { onAutoForward: "silent" } } },
+    ]);
+    expect([...configuredPorts(metadata)]).toEqual([
+      [3001, true],
+      [4001, true],
+    ]);
+  });
   it("restores only available matching names and addresses, keeping unavailable choices intact", () => {
     const saved = [
       { name: "logs", pin: "original" },
@@ -167,6 +184,31 @@ it("keeps offline approvals and port choices through catalog rewrites and persis
       apps,
     });
     expect(hostRoutes()).toContainEqual({ id, host: profiles[0]!.httpBaseUrl });
+    using _archive = vi.spyOn(Runtime, "guestArchive").mockResolvedValue("archive");
+    using _install = vi.spyOn(Runtime, "install").mockResolvedValue("launch");
+    using _exec = vi
+      .spyOn(Runtime, "execute")
+      .mockResolvedValue('{"remotePort":3773,"credential":"test"}');
+    using _probe = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => Response.json({ environmentId: "box" }));
+    _boxes.mockResolvedValue([
+      { id, sandbox: "offline", running: true, user: "user", workspace: "/repo", folder: "/repo" },
+    ]);
+    _servers.mockClear();
+    for (const success of [false, true]) {
+      const { host } = await attach(id, "0.1.17", false, "/unused");
+      const catalog = withRoutes(JSON.stringify({ profiles: [{ httpBaseUrl: host }] }));
+      expect(JSON.parse(catalog).devcontainers[0].grants).toEqual(grants);
+      expect(_servers).not.toHaveBeenCalled();
+      finishRouteSave(catalog, success);
+      expect(_servers).toHaveBeenCalledTimes(success ? 1 : 0);
+      if (success) expect(JSON.parse(withRoutes(catalog)).devcontainers[0].grants).toEqual(grants);
+      expect(hostRoutes()).toContainEqual({ id, host: success ? host : profiles[0]!.httpBaseUrl });
+    }
+    closeAll();
+    _boxes.mockResolvedValue([]);
+    await restoreRoutes(saved, "0.1.17", "/unused");
     expect(
       JSON.parse((await prepareHostMcp("/unused", id, [])).catalog(saved)).devcontainers[0].grants,
     ).toEqual([]);

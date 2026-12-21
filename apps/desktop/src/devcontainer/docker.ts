@@ -115,11 +115,14 @@ export async function discover() {
     if (!boxes.length) throw error;
     return [];
   });
-  return [...dockerRows.flatMap((row) => parseContainer(row) ?? []), ...boxes].map((row) => ({
+  return [...dockerRows.flatMap((row) => parseContainer(row) ?? []), ...boxes].map(withMcp);
+}
+function withMcp(row: DesktopDevcontainer) {
+  return {
     ...row,
-    shared: forwards.get(row.id)?.grants ?? unavailable.get(row.id)?.grants ?? [],
+    shared: currentRoute(row.id)?.grants ?? [],
     activeMcp: Runtime.active(row.id),
-  }));
+  };
 }
 
 const opening = new Map<string, Promise<DesktopDevcontainer>>();
@@ -152,7 +155,7 @@ async function resolveFolder(root: string) {
       throw new Error(
         "Existing container has an unsupported mount or state. No container was created.",
       );
-    return existing;
+    return withMcp(existing);
   }
   const files = await Promise.all(
     [".devcontainer/devcontainer.json", ".devcontainer.json"].map((name) =>
@@ -183,14 +186,21 @@ interface Metadata {
 }
 export function configuredPorts(metadata: string) {
   const entries: Metadata[] = JSON.parse(metadata || "[]");
-  const attrs = Object.assign({}, ...entries.map((item) => item.portsAttributes));
+  const attrs = new Map<string, PortOptions>();
+  for (const entry of entries)
+    for (const [key, options] of Object.entries(entry.portsAttributes ?? {}))
+      attrs.set(key, { ...attrs.get(key), ...options });
   const defaults = Object.assign({}, ...entries.map((item) => item.otherPortsAttributes));
   const ports = new Map<number, boolean>();
   for (const entry of entries) {
     for (const spec of entry.forwardPorts ?? []) {
       const match = /^(?:(?:localhost|127\.0\.0\.1):)?(\d+)$/u.exec(String(spec));
       const port = Number(match?.[1]);
-      const opt = attrs[port] ?? defaults;
+      const range = [...attrs].find(([key]) => {
+        const bounds = /^(\d+)-(\d+)$/u.exec(key);
+        return bounds && Number(bounds[1]) <= port && port <= Number(bounds[2]);
+      });
+      const opt = attrs.get(String(port)) ?? range?.[1] ?? defaults;
       if (validPort(port) && opt.onAutoForward !== "ignore")
         ports.set(port, opt.requireLocalPort === true);
     }
@@ -241,7 +251,14 @@ function sameGrants(a: readonly DesktopGrant[], b: readonly DesktopGrant[]) {
 
 async function reconnectMcp(f: Forward) {
   const id = f.id;
-  if (!f.grants.length || !f.stateDir || pendingShares.has(id) || forwards.get(id) !== f) return;
+  if (
+    !f.saved ||
+    !f.grants.length ||
+    !f.stateDir ||
+    pendingShares.has(id) ||
+    forwards.get(id) !== f
+  )
+    return;
   const controller = new AbortController();
   pendingShares.set(id, controller);
   try {
@@ -270,12 +287,12 @@ function startMcp(f: Forward) {
 // Drop live permissions before any fallible keyring access. Additions wait for commit.
 function reduceHostMcp(id: string, requested: readonly DesktopGrant[]) {
   const f = forwards.get(id);
-  const route = f ?? unavailable.get(id);
-  if (!route?.grants || (f && !f.saved)) return;
+  const route = currentRoute(id);
+  if (!route?.grants) return;
   const retained = eligibleGrants(route.grants, requested);
   if (retained.length === route.grants.length) return;
   route.grants = retained;
-  if (f) {
+  if (f?.saved) {
     revokeShare(id);
     startMcp(f);
     void reconnectMcp(f).catch(() => undefined);
@@ -285,11 +302,12 @@ function reduceHostMcp(id: string, requested: readonly DesktopGrant[]) {
 const githubChanges = new WeakMap<object, symbol>();
 const mcpChanges = new WeakMap<object, symbol>();
 function currentRoute(id: string) {
-  return forwards.get(id) ?? unavailable.get(id);
+  // A provisional replacement must not hide the saved route from revocation.
+  return unavailable.get(id) ?? forwards.get(id);
 }
 function beginChange(id: string, revisions: WeakMap<object, symbol>) {
   const route = currentRoute(id);
-  if (!route || forwards.get(id)?.saved === false)
+  if (!route || ("saved" in route && !route.saved))
     throw new Error("Save this environment before changing host access.");
   const revision = Symbol();
   revisions.set(route, revision);
@@ -313,7 +331,8 @@ export async function prepareHostMcp(
   );
   if (
     additions.length &&
-    (!f || !sameGrants(additions, eligibleGrants(additions, await Runtime.available(stateDir))))
+    (!f?.saved ||
+      !sameGrants(additions, eligibleGrants(additions, await Runtime.available(stateDir))))
   )
     throw new Error("Host sign-ins changed. Refresh and try again.");
   check();
@@ -324,7 +343,7 @@ export async function prepareHostMcp(
     },
     commit() {
       check();
-      if (!f || (sameGrants(f.grants, grants) && f.stateDir === stateDir)) return;
+      if (!f?.saved || (sameGrants(f.grants, grants) && f.stateDir === stateDir)) return;
       revokeShare(id);
       f.stateDir = stateDir;
       f.grants = grants;
@@ -508,7 +527,12 @@ async function forwardApps(f: Forward, row: Inspection, preferred: Route["apps"]
   const messages: string[] = [];
   const desired = configuredPorts(row.metadata);
   for (const app of f.apps)
-    if (!desired.has(app.remotePort) || app.remotePort === f.remotePort) stop(app);
+    if (
+      !desired.has(app.remotePort) ||
+      app.remotePort === f.remotePort ||
+      (desired.get(app.remotePort) && app.port !== app.remotePort)
+    )
+      stop(app);
   f.apps = f.apps.filter((app) => app.server.listening);
   for (const [remote, required] of desired) {
     if (remote === f.remotePort) continue;
@@ -559,8 +583,17 @@ export function finishRouteSave(raw: string, saved: boolean) {
   for (const route of catalog.devcontainers ?? []) {
     const f = forwards.get(route.id);
     if (!f || f.saved || f.port !== route.port) continue;
-    if (saved) f.saved = true;
-    else close(f);
+    if (!saved) {
+      close(f);
+      continue;
+    }
+    f.saved = true;
+    f.grants = unavailable.get(f.id)?.grants ?? f.grants;
+    unavailable.delete(f.id);
+    if (f.grants.length) {
+      startMcp(f);
+      void reconnectMcp(f).catch(() => undefined);
+    }
   }
 }
 export function withRoutes(
@@ -571,7 +604,10 @@ export function withRoutes(
   const routes: Route[] = [];
   let changed = false;
   for (const route of unavailable.values()) {
-    if (hasProfile(catalog, route.port) && !forwards.has(route.id)) {
+    // Keep the original approvals until a replacement port is durably paired.
+    const replacement = forwards.get(route.id);
+    if (replacement && !replacement.saved && hasProfile(catalog, replacement.port)) continue;
+    if (hasProfile(catalog, route.port) && !replacement?.saved) {
       if (change?.id === route.id) {
         changed = true;
         routes.push({ ...route, ...change });
@@ -581,7 +617,8 @@ export function withRoutes(
   for (const f of forwards.values()) {
     const { id, port, remotePort, github } = f;
     if (hasProfile(catalog, port)) {
-      const grants = change?.id === id ? (change.grants ?? f.grants) : f.grants;
+      const existing = currentRoute(id)?.grants ?? [];
+      const grants = change?.id === id ? (change.grants ?? existing) : existing;
       if (change?.id === id) changed = true;
       routes.push({
         id,
@@ -618,6 +655,7 @@ export async function restoreRoutes(raw: string, version: string, stateDir: stri
       unavailable.set(route.id, route);
       continue;
     }
+    if (!f.saved) continue;
     unavailable.delete(route.id);
     if (!f.retry) startMcp(f);
     void ensureRunning(f).catch(() => undefined);
@@ -746,7 +784,7 @@ export function hostRoutes() {
 }
 export function isSavedDevcontainer(id: string) {
   const route = currentRoute(id);
-  return !!route && !route.sandbox && forwards.get(id)?.saved !== false;
+  return !!route && !route.sandbox && (!("saved" in route) || route.saved);
 }
 
 export async function prepareHostGithub(
@@ -757,12 +795,15 @@ export async function prepareHostGithub(
   const check = beginChange(id, githubChanges);
   const f = forwards.get(id);
   const route = currentRoute(id);
-  if (!route || route.sandbox || (enabled && !f && source === "settings"))
+  if (!route || route.sandbox || (enabled && !f?.saved && source === "settings"))
     throw new Error("Devcontainer unavailable.");
   if (!enabled) {
     route.github = false;
     f?.stopGithub?.();
-    if (f) f.stopGithub = undefined;
+    if (f) {
+      f.github = false;
+      f.stopGithub = undefined;
+    }
   }
   // Attach starts stopped containers and sets up the broker during recovery.
   const startNow = enabled && source === "settings";
@@ -793,7 +834,7 @@ export async function prepareHostGithub(
     },
   };
 }
-export async function attach(id: string, archiveVersion: string, github = false) {
+export async function attach(id: string, archiveVersion: string, github = false, stateDir = "") {
   const initial = currentRoute(id);
   const revision = initial && githubChanges.get(initial);
   const checkAccess = () => {
@@ -817,6 +858,7 @@ export async function attach(id: string, archiveVersion: string, github = false)
       github: false,
     },
     archiveVersion,
+    stateDir,
   );
   if (forward.checking) await forward.checking.catch(() => undefined);
   checkAccess();

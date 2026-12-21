@@ -103,7 +103,6 @@ export async function shareGithub(id: string, user: string, onDisconnect: () => 
     child.stdin.end();
     child.kill();
   };
-  child.stdin.on("error", stop);
   return new Promise<() => void>((resolve, reject) => {
     // oxlint-disable-next-line effecttsgo/global-timers -- A failed Docker handshake must close the child process even if no output arrives.
     const timeout = NodeTimers.setTimeout(fail, 10000);
@@ -114,6 +113,8 @@ export async function shareGithub(id: string, user: string, onDisconnect: () => 
       stop();
       reject(new Error("Cannot share GitHub access with this devcontainer."));
     }
+    child.stdin.on("error", fail);
+    lines.on("error", fail);
     child.once("error", fail).once("close", fail);
     lines.on("line", (line) => {
       if (line === "ready") {
