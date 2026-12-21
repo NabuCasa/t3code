@@ -444,9 +444,12 @@ export function AddEnvironmentDialog({
         )}
         disabled={isAddingSavedBackend}
         onClick={() => {
-          if (!selected) onErrorChange(null);
+          if (selected) return;
+          // A scan or folder picker can outlive this mode and overwrite a later GitHub choice.
+          if (savedBackendMode === "devcontainer") savedBackendSessionRef.current += 1;
+          onErrorChange(null);
           setSavedBackendMode(input.mode);
-          if (input.mode === "devcontainer" && !selected) void discoverContainers();
+          if (input.mode === "devcontainer") void discoverContainers();
         }}
       >
         {input.icon ? (

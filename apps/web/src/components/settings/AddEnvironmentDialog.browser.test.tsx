@@ -124,6 +124,40 @@ describe("AddEnvironmentDialog", () => {
     await vi.waitFor(() => expect(mocks.connectPairing).toHaveBeenCalledWith(pairing));
   });
 
+  it("ignores an older scan after returning to the picker and editing GitHub access", async () => {
+    const row = {
+      id: "e".repeat(64),
+      folder: "/projects/current",
+      workspace: "/workspaces/current",
+      user: "vscode",
+      running: true,
+      github: true,
+    };
+    const first = Promise.withResolvers<(typeof row)[]>();
+    const scan = vi.fn(async () => [row]).mockReturnValueOnce(first.promise);
+    const attach = vi.fn(async () => ({
+      host: "http://127.0.0.1:45678",
+      pairingCode: "test-code",
+    }));
+    using _bridge = stubGlobal("desktopBridge", {
+      discoverDevcontainers: scan,
+      attachDevcontainer: attach,
+    });
+    await using _screen = await render(<Owner />);
+    await userEvent.click(page.getByRole("button", { name: "Add environment" }));
+    const picker = page.getByRole("button", { name: /Devcontainer/ });
+    await userEvent.click(picker);
+    await userEvent.click(remoteCard());
+    await userEvent.click(picker);
+    const checkbox = page.getByRole("checkbox", { name: "Share host GitHub CLI access" });
+    await expect.element(checkbox).toBeChecked();
+    await userEvent.click(checkbox);
+    await expect.element(checkbox).not.toBeChecked();
+    first.resolve([{ ...row, folder: "/projects/stale" }]);
+    await userEvent.click(page.getByRole("button", { name: "Attach", exact: true }));
+    expect(attach).toHaveBeenCalledWith(row.id, false);
+  });
+
   it("selects an existing folder without creation and grants GitHub only on explicit attach", async () => {
     const row = {
       id: "d".repeat(64),
