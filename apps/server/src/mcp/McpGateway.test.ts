@@ -7,6 +7,7 @@ import * as NodeHttp from "node:http";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import {
   CommandId,
   EnvironmentId,
@@ -1005,11 +1006,25 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
       );
     const a = yield* open();
     const b = yield* open();
+    yield* settings.updateSettings({
+      mcpServers: {
+        logs: { enabled: true, transport: logs.transport },
+        unrelated: { enabled: true, transport: logs.transport },
+      },
+    });
+    const oauth = Context.get(services, McpClientOAuth.McpClientOAuth);
+    const signIns: { holdsToken: typeof oauth.holdsToken } = oauth;
+    using reads = vi.spyOn(signIns, "holdsToken");
     const init = yield* call(a.handle, "/mcp/up/logs", {
       bearer: "guest",
       body: rpc("initialize"),
     });
     assert.strictEqual(init.status, 200);
+    assert.deepStrictEqual(
+      reads.mock.calls.map(([server]) => server.name),
+      ["logs", "logs"],
+    );
+    reads.mockRestore();
     const headers = { "mcp-session-id": "upstream-session" };
     for (const [channel, bearer, status] of [
       [a, "guest", 200],

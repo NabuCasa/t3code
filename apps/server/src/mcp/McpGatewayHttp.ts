@@ -92,7 +92,10 @@ const isHandshake = (body: Uint8Array) => {
 
 // Only the private, in-process router can supply this binding.
 export const sharedResolver = Context.Reference<
-  | ((key: string) => Effect.Effect<McpGateway.GatewayScope | undefined, never, Scope.Scope>)
+  | ((
+      key: string,
+      name: string,
+    ) => Effect.Effect<McpGateway.GatewayScope | undefined, never, Scope.Scope>)
   | undefined
 >("t3/mcp/sharedResolver", { defaultValue: () => undefined });
 
@@ -123,7 +126,6 @@ export const makeHandler = Effect.gen(function* () {
 
   return Effect.gen(function* () {
     const shared = yield* sharedResolver;
-    const resolve = shared ?? registry.resolve;
     const request = yield* HttpServerRequest.HttpServerRequest;
     // The transport allows no browser Origin; refuse it before credentials, as the MCP spec requires.
     if (request.headers.origin !== undefined) return HttpServerResponse.empty({ status: 403 });
@@ -139,7 +141,8 @@ export const makeHandler = Effect.gen(function* () {
     // Only a provider session's own credential: outside MCP clients and linked environments
     // authenticate to /mcp, never to a user's upstreams.
     const bearer = parseBearerToken(request) ?? "";
-    const scope = yield* resolve(bearer);
+    const resolve = () => (shared ? shared(bearer, name) : registry.resolve(bearer));
+    const scope = yield* resolve();
     if (scope === undefined) {
       yield* Effect.logWarning("mcp-gateway.refused", { server: name, reason: "credential" });
       return HttpServerResponse.jsonUnsafe(
@@ -259,7 +262,7 @@ export const makeHandler = Effect.gen(function* () {
      * resolves to this session, the route is still current, and settings still allow it.
      */
     const authorized = Effect.gen(function* () {
-      const current = yield* resolve(bearer);
+      const current = yield* resolve();
       return (
         current?.thread.providerSessionId === scope.thread.providerSessionId &&
         current.thread.threadId === scope.thread.threadId &&

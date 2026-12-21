@@ -25,39 +25,37 @@ export const makeSharedHost = Effect.gen(function* () {
   const gateway = yield* McpGateway.McpGateway;
   const settings = yield* ServerSettings.ServerSettingsService;
   const oauth = yield* McpClientOAuth.McpClientOAuth;
-  const eligible = Effect.gen(function* () {
+  const eligible = Effect.fnUntraced(function* (grants?: Shared.Grant[], target?: string) {
     const config = yield* settings.getSettings;
     if (!config.mcpGatewayEnabled) return [];
     const result = [];
     for (const server of resolveAgentTools(config, null).servers) {
       if (
+        (target !== undefined && server.name !== target) ||
         server.name.length > 43 ||
         server.transport.type !== "http" ||
         server.transport.url.includes("${") ||
-        environmentReferenceNames([server]).length > 0 ||
-        !(yield* oauth.holdsToken(server))
+        environmentReferenceNames([server]).length > 0
       )
         continue;
-      result.push({
-        server,
-        grant: {
-          name: server.name,
-          pin: NodeCrypto.createHash("sha256")
-            .update(server.name + "\0" + server.transport.url)
-            .digest("hex"),
-        },
-      });
+      const grant = {
+        name: server.name,
+        pin: NodeCrypto.createHash("sha256")
+          .update(server.name + "\0" + server.transport.url)
+          .digest("hex"),
+      };
+      if (grants && !grants.some((g) => g.name === grant.name && g.pin === grant.pin)) continue;
+      // Discovery and opening need a sign-in. For requests, gateway.route checks
+      // the target's current token itself on both sides of the body read.
+      if (target === undefined && !(yield* oauth.holdsToken(server))) continue;
+      result.push({ server, grant });
     }
     return result;
   });
   return {
-    list: async () => (await runChannel(eligible)).map((s) => s.grant),
+    list: async () => (await runChannel(eligible())).map((s) => s.grant),
     open: async (grants: Shared.Grant[]) => {
-      const approved = async () =>
-        (await runChannel(eligible)).filter(({ grant }) =>
-          grants.some((g) => g.name === grant.name && g.pin === grant.pin),
-        );
-      const selected = await approved();
+      const selected = await runChannel(eligible(grants));
       if (!selected.length || selected.length !== grants.length)
         throw new Error("Approval expired");
       // Mark each binding busy through response consumption, including SSE.
@@ -89,15 +87,16 @@ export const makeSharedHost = Effect.gen(function* () {
         sessions.set(key, binding);
         return binding;
       };
-      const resolve = (key: string) =>
+      const resolve = (key: string, name: string) =>
         Effect.acquireRelease(
           Effect.sync(() => {
-            const binding = acquire(key);
+            // Each refresh routes one server. Keep sibling server sessions independent.
+            const binding = acquire(name + "\0" + key);
             if (binding) {
               // Serialize refreshes with disposal. route preserves sessions for unchanged transports.
               binding.scope = binding.scope.then(async (scope) => {
                 // A temporary settings failure must deny this request without poisoning later refreshes.
-                const current = await approved().catch(() => []);
+                const current = await runChannel(eligible(grants, name)).catch(() => []);
                 await runChannel(
                   gateway.route({
                     enabled: true,
