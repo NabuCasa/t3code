@@ -68,6 +68,7 @@ const mockUpstream = Effect.acquireRelease(
         readonly heldClosed: Promise<void>;
         /** Resolves when a stalled call reached the upstream. */
         readonly stallArrived: Promise<void>;
+        readonly secondStall: Promise<void>;
         readonly releaseHeld: () => void;
         readonly close: () => void;
       }>((resolve) => {
@@ -76,6 +77,7 @@ const mockUpstream = Effect.acquireRelease(
         let held: NodeHttp.ServerResponse | undefined;
         let markClosed: () => void = () => undefined;
         const heldClosed = new Promise<void>((done) => (markClosed = done));
+        const secondStall = Promise.withResolvers<void>();
         let markStalled: () => void = () => undefined;
         const stallArrived = new Promise<void>((done) => (markStalled = done));
         const server = NodeHttp.createServer((request, response) => {
@@ -137,6 +139,7 @@ const mockUpstream = Effect.acquireRelease(
               // Answers nothing until the caller goes away.
               held = response;
               markStalled();
+              markStalled = secondStall.resolve;
               response.on("close", () => markClosed());
               return;
             }
@@ -200,6 +203,7 @@ const mockUpstream = Effect.acquireRelease(
             refused,
             heldClosed,
             stallArrived,
+            secondStall: secondStall.promise,
             releaseHeld: () => held?.end(),
             close: () => {
               held?.destroy();
@@ -872,7 +876,7 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
           new Promise<NodeNet.Socket>((ready, reject) => {
             const socket = NodeNet.connect(dir + "/host");
             socket.on("error", reject);
-            socket.write(JSON.stringify({ grants }) + "\n");
+            socket.write(JSON.stringify({ grants, id: "test-pipe" }) + "\n");
             socket.once("data", (chunk) => {
               socket.pause();
               socket.unshift(chunk.subarray(3));
@@ -890,6 +894,19 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
           socket.destroy();
         }),
     );
+    const ack = yield* Effect.promise(
+      () =>
+        new Promise<string>((resolve, reject) => {
+          const socket = NodeNet.connect(dir + "/host");
+          socket.on("error", reject);
+          socket.write(JSON.stringify({ waitFor: "test-pipe" }) + "\n");
+          socket.once("data", (chunk) => {
+            socket.destroy();
+            resolve(chunk.toString());
+          });
+        }),
+    );
+    assert.strictEqual(ack, "ready\n");
     yield* Effect.promise(() => connected.promise);
     assert.deepStrictEqual(Shared.sharedNames(), ["logs"]);
     const guest = yield* handlerFor(services, { enabled: false, servers: [] });
@@ -967,8 +984,15 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
     });
     assert.strictEqual(unaffected.status, 200);
     yield* Effect.promise(() => unaffected.text());
+    const interrupted = yield* call(guest.handler, "/mcp/up/~logs", {
+      bearer: "session-b",
+      body: rpc("tools/call", 5, { name: "stall" }),
+      headers: { "mcp-session-id": "upstream-session" },
+    }).pipe(Effect.forkChild);
+    yield* Effect.promise(() => upstream.secondStall);
     pipe.destroy();
     yield* Effect.promise(() => disconnected.promise);
+    assert.isFalse((yield* Fiber.join(interrupted)).ok);
     assert.deepStrictEqual(Shared.sharedNames(), []);
     assert.deepStrictEqual(
       grants.map((g) => g.name),

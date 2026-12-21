@@ -67,11 +67,13 @@ export const forwardShared = Effect.fn("SharedMcp.forward")(function* (
   request.on("error", () => request.destroy());
   const [response] = yield* Effect.tryPromise({
     try: async () => {
-      const ready = NodeEvents.EventEmitter.once(
-        request,
-        "response",
-        revoked ? { signal: revoked } : {},
-      );
+      // A graceful HTTP/2 reset can close a stream without an error or headers.
+      const closed = new AbortController();
+      request.once("close", () => closed.abort());
+      if (request.closed || request.destroyed) closed.abort();
+      const ready = NodeEvents.EventEmitter.once(request, "response", {
+        signal: revoked ? AbortSignal.any([revoked, closed.signal]) : closed.signal,
+      });
       request.end(body);
       return await ready;
     },
@@ -174,7 +176,11 @@ async function serve(
   stream.end();
 }
 
-async function acceptHost(socket: NodeNet.Socket, host: Host) {
+async function acceptHost(
+  socket: NodeNet.Socket,
+  host: Host,
+  pending: Map<string, Promise<boolean>>,
+) {
   // Only Desktop writes this preface. The guest pipe isn't connected until after the acknowledgement.
   socket.setTimeout(10000, () => socket.destroy());
   let data = "";
@@ -190,13 +196,25 @@ async function acceptHost(socket: NodeNet.Socket, host: Host) {
     socket.end(JSON.stringify(await host.list()) + "\n");
     return;
   }
+  // Desktop waits on a separate control socket because the first one now carries raw HTTP/2.
+  if (typeof message.waitFor === "string") {
+    const ready = pending.get(message.waitFor);
+    pending.delete(message.waitFor);
+    socket.end((await ready) ? "ready\n" : "closed\n");
+    return;
+  }
   const channel = await host.open(message.grants);
   if (socket.destroyed) {
     await channel.dispose();
     return;
   }
+  const ack = Promise.withResolvers<boolean>();
+  const id = message.id;
+  if (typeof id === "string") pending.set(id, ack.promise);
   socket.setTimeout(0);
   socket.once("close", () => {
+    if (pending.get(id) === ack.promise) pending.delete(id);
+    ack.resolve(false);
     void channel.dispose();
   });
   socket.write("ok\n");
@@ -211,6 +229,7 @@ async function acceptHost(socket: NodeNet.Socket, host: Host) {
       return;
     }
     if (h[":path"] === "/ready") {
+      ack.resolve(true);
       stream.end();
       return;
     }
@@ -221,11 +240,12 @@ async function acceptHost(socket: NodeNet.Socket, host: Host) {
 
 export async function listenShared(path: string, host?: Host, changed?: () => void) {
   if (Buffer.byteLength(path) > 107) throw new Error("MCP socket path too long");
+  const pending = new Map<string, Promise<boolean>>();
   const sockets = new Set<NodeNet.Socket>();
   const server = NodeNet.createServer((socket) => {
     sockets.add(socket);
     socket.on("error", () => socket.destroy()).once("close", () => sockets.delete(socket));
-    void (host ? acceptHost(socket, host) : acceptGuest(socket, changed)).catch(() =>
+    void (host ? acceptHost(socket, host, pending) : acceptGuest(socket, changed)).catch(() =>
       socket.destroy(),
     );
   });

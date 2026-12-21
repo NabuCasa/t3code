@@ -1199,7 +1199,7 @@ export interface DesktopBridge {
   setClientSettings: (settings: ClientSettings) => Promise<void>;
   getConnectionCatalog: () => Promise<string | null>;
   setConnectionCatalog: (catalog: string, sshTunnelClaim?: string) => Promise<boolean>;
-  listHostRoutes?: () => Promise<readonly { id: string; host: string }[]>;
+  listHostRoutes?: () => Promise<readonly { id: string; host: string; github?: boolean }[]>;
   setHostGithub?: (id: string, enabled: boolean) => Promise<boolean>;
   listHostMcp?: () => Promise<readonly DesktopGrant[]>;
   shareHostMcp?: (id: string, grants: readonly DesktopGrant[]) => Promise<boolean>;

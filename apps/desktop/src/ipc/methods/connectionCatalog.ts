@@ -1,6 +1,7 @@
 import { DesktopEnvironment } from "../../app/DesktopEnvironment.ts";
-import { restoreRoutes, withRoutes } from "../../devcontainer/docker.ts";
+import { restoreRoutes, finishRouteSave, withRoutes } from "../../devcontainer/docker.ts";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Electron from "electron";
@@ -38,14 +39,20 @@ export const setConnectionCatalog = DesktopIpc.makeIpcMethod({
   result: Schema.Boolean,
   handler: Effect.fn("desktop.ipc.connectionCatalog.set")(function* (input, event) {
     const store = yield* DesktopConnectionCatalogStore.DesktopConnectionCatalogStore;
-    if (typeof input === "string") return yield* store.set(withRoutes(input));
+    const save = Effect.gen(function* () {
+      const catalog = withRoutes(typeof input === "string" ? input : input.catalog);
+      return yield* store
+        .set(catalog)
+        .pipe(
+          Effect.onExit((exit) =>
+            Effect.sync(() => finishRouteSave(catalog, Exit.isSuccess(exit) && exit.value)),
+          ),
+        );
+    });
+    if (typeof input === "string") return yield* save;
     const renderer = event === undefined ? undefined : Electron.webContents.fromId(event.sender.id);
     return renderer === undefined
       ? false
-      : yield* SshOnboardingClaims.save(
-          renderer,
-          input.sshTunnelClaim,
-          store.set(withRoutes(input.catalog)),
-        );
+      : yield* SshOnboardingClaims.save(renderer, input.sshTunnelClaim, save);
   }, DesktopConnectionCatalogStore.serializeCatalog),
 });

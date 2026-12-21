@@ -247,13 +247,18 @@ export async function share(
   try {
     await connected(child);
     await verify(target);
-    const result = await control(stateDir, { grants });
+    const id = NodeCrypto.randomUUID();
+    const result = await control(stateDir, { grants, id });
     socket = result.socket;
     if (stopped || signal.aborted || result.reply !== "ok")
       throw new Error("MCP approval expired.");
     socket.once("close", stop);
     socket.pipe(child.stdin);
     child.stdout.pipe(socket);
+    const ack = await control(stateDir, { waitFor: id });
+    ack.socket.destroy();
+    if (stopped || signal.aborted || ack.reply !== "ready")
+      throw new Error("Guest MCP sharing unavailable.");
     pipes.set(target.id, { stop, grants });
   } catch (error) {
     stop();

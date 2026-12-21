@@ -87,7 +87,13 @@ export const shareHostMcp = DesktopIpc.makeIpcMethod({
 export const listHostRoutes = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.LIST_HOST_ROUTES,
   payload: Schema.Void,
-  result: Schema.Array(Schema.Struct({ id: Schema.String, host: Schema.String })),
+  result: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      host: Schema.String,
+      github: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
   handler: () => Effect.sync(Docker.hostRoutes),
 });
 export const setHostGithub = DesktopIpc.makeIpcMethod({

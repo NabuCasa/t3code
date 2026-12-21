@@ -81,6 +81,7 @@ export function McpChoices({
 export function HostAccess({ runtimeId }: { runtimeId: string }) {
   const gt = useGT();
   const [runtime, setRuntime] = useState<DesktopDevcontainer | null>(null);
+  const [savedGithub, setSavedGithub] = useState(false);
   const [choices, setChoices] = useState<readonly DesktopGrant[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(true);
@@ -89,9 +90,14 @@ export function HostAccess({ runtimeId }: { runtimeId: string }) {
   useEffect(() => {
     let current = true;
     const bridge = window.desktopBridge;
-    void Promise.all([bridge?.discoverDevcontainers?.(), bridge?.listHostMcp?.().catch(() => null)])
-      .then(([rows, grants]) => {
+    void Promise.all([
+      bridge?.discoverDevcontainers?.().catch(() => []),
+      bridge?.listHostMcp?.().catch(() => null),
+      bridge?.listHostRoutes?.().catch(() => []),
+    ])
+      .then(([rows, grants, routes]) => {
         if (!current) return;
+        setSavedGithub(routes?.some((route) => route.id === runtimeId && route.github) ?? false);
         setRuntime(rows?.find((row) => row.id === runtimeId) ?? null);
         setChoices(grants ?? null);
       })
@@ -178,12 +184,12 @@ export function HostAccess({ runtimeId }: { runtimeId: string }) {
           <T>Revoke host MCP</T>
         </Button>
       ) : null}
-      {runtime && !runtime.sandbox && window.desktopBridge?.setHostGithub ? (
+      {(runtime ? !runtime.sandbox : savedGithub) && window.desktopBridge?.setHostGithub ? (
         <div className="space-y-1">
           <label className="flex items-center gap-2">
             <Checkbox
-              disabled={busy || (!runtime.running && !runtime.github)}
-              checked={runtime.github === true}
+              disabled={busy || (runtime !== null && !runtime.running && !runtime.github)}
+              checked={runtime ? runtime.github === true : savedGithub}
               onCheckedChange={(enabled) =>
                 void update(() => window.desktopBridge?.setHostGithub?.(runtimeId, enabled))
               }

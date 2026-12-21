@@ -480,7 +480,7 @@ async function listen(route: Route, version: string, stateDir = "") {
   if (!f.saved) {
     // oxlint-disable-next-line effecttsgo/global-timers -- An abandoned pairing must not keep Electron alive.
     setTimeout(() => {
-      if (!f.saved) close(f);
+      if (!f.saved && forwards.get(f.id) === f) close(f);
     }, 300000).unref();
   }
   return f;
@@ -535,6 +535,16 @@ function hasProfile(catalog: Catalog, port: number) {
 }
 // Only the desktop can create or update approvals. Discard renderer metadata.
 const unavailable = new Map<string, Route>();
+// Keep the pairing timeout armed until the encrypted catalog write succeeds.
+export function finishRouteSave(raw: string, saved: boolean) {
+  const catalog: Catalog = JSON.parse(raw);
+  for (const route of catalog.devcontainers ?? []) {
+    const f = forwards.get(route.id);
+    if (!f || f.saved || f.port !== route.port) continue;
+    if (saved) f.saved = true;
+    else close(f);
+  }
+}
 export function withRoutes(raw: string, change?: { id: string; grants: readonly DesktopGrant[] }) {
   const catalog: Catalog = JSON.parse(raw);
   const routes: Route[] = [];
@@ -550,7 +560,6 @@ export function withRoutes(raw: string, change?: { id: string; grants: readonly 
   for (const f of forwards.values()) {
     const { id, port, remotePort, github } = f;
     if (hasProfile(catalog, port)) {
-      f.saved = true;
       const grants = change?.id === id ? change.grants : f.grants;
       if (change?.id === id) changed = true;
       routes.push({
@@ -707,7 +716,11 @@ async function startGithub(f: Forward, target: DesktopDevcontainer) {
 // Resolve environment addresses in the main process. Labels and checkout paths are mutable.
 export function hostRoutes() {
   return [...Array.from(forwards.values()).filter((f) => f.saved), ...unavailable.values()].map(
-    (f) => ({ id: f.id, host: "http://127.0.0.1:" + f.port }),
+    (f) => ({
+      id: f.id,
+      host: "http://127.0.0.1:" + f.port,
+      ...(f.github ? { github: true } : {}),
+    }),
   );
 }
 export async function setHostGithub(id: string, enabled: boolean) {

@@ -185,6 +185,22 @@ describe("AddEnvironmentDialog", () => {
     await expect.element(page.getByText("box/unrelated")).toBeVisible();
   });
 
+  it("can disable GitHub when Docker discovery fails", async () => {
+    const update = vi.fn(async () => true);
+    using _bridge = stubGlobal("desktopBridge", {
+      discoverDevcontainers: async () => {
+        throw new Error("offline");
+      },
+      listHostRoutes: async () => [{ id: "offline", host: "http://127.0.0.1:4000", github: true }],
+      setHostGithub: update,
+    });
+    await using _screen = await render(<HostAccess runtimeId="offline" />);
+    const access = page.getByRole("checkbox", { name: "Share host GitHub CLI access" });
+    await expect.element(access).toBeChecked();
+    await userEvent.click(access);
+    expect(update).toHaveBeenCalledWith("offline", false);
+  });
+
   it("revokes saved access by ID when a stopped sandbox is absent from discovery", async () => {
     const update = vi.fn(async () => true);
     using _bridge = stubGlobal("desktopBridge", {
