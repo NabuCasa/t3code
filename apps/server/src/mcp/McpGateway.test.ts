@@ -1054,11 +1054,21 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
       assert.strictEqual(refreshed.status, 200);
       assert.strictEqual(upstream.hits.at(-1)?.headers["x-team"], "updated");
     }
-    for (let i = 0; i < 257; i++) {
-      const next = yield* call(b.handle, "/mcp/up/logs", { bearer: "rotation-" + i });
-      assert.strictEqual(next.status, 200);
-      yield* Effect.promise(() => next.text());
-    }
+    const rotation = yield* open();
+    const request = Effect.fnUntraced(function* (index: number, resume = false) {
+      const response = yield* call(rotation.handle, "/mcp/up/logs", {
+        bearer: "rotation-" + index,
+        ...(resume ? { headers, body: rpc("tools/list") } : {}),
+      });
+      yield* Effect.promise(() => response.text());
+      return response.status;
+    });
+    for (let i = 0; i < 256; i++) assert.strictEqual(yield* request(i), 200);
+    // Touch the oldest session at capacity. The next insert should evict only its neighbor.
+    assert.strictEqual(yield* request(0, true), 200);
+    assert.strictEqual(yield* request(256), 200);
+    assert.strictEqual(yield* request(0, true), 200);
+    assert.strictEqual(yield* request(1, true), 404);
     assert.isTrue(upstream.hits.length > 0);
   }),
 );

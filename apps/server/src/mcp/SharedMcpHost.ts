@@ -87,11 +87,12 @@ export const makeSharedHost = Effect.gen(function* () {
         sessions.set(key, binding);
         return binding;
       };
-      const resolve = (key: string, name: string) =>
-        Effect.acquireRelease(
+      const resolve = (provider: string, name: string) => {
+        // Each refresh routes one server. Keep sibling server sessions independent.
+        const key = name + "\0" + provider;
+        return Effect.acquireRelease(
           Effect.sync(() => {
-            // Each refresh routes one server. Keep sibling server sessions independent.
-            const binding = acquire(name + "\0" + key);
+            const binding = acquire(key);
             if (binding) {
               // Serialize refreshes with disposal. route preserves sessions for unchanged transports.
               binding.scope = binding.scope.then(async (scope) => {
@@ -128,6 +129,7 @@ export const makeSharedHost = Effect.gen(function* () {
             binding ? Effect.promise(() => binding.scope) : Effect.undefined,
           ),
         );
+      };
       const web = HttpRouter.toWebHandler(
         HttpRouter.add(
           "*",
