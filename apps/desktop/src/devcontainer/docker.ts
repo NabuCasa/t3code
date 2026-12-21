@@ -4,7 +4,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeProcess from "node:process";
 import * as NodePath from "node:path";
 import * as Runtime from "./runtime.ts";
-import { githubOwner, prepareGithub, shareGithub } from "./github.ts";
+import { githubOwner, prepareGithub, shareGithub, verifyGithubMode } from "./github.ts";
 import * as NodeNet from "node:net";
 import { buildRemoteLaunchScript } from "@t3tools/ssh/tunnel";
 import type { DesktopDevcontainer, DesktopGithubAccess, DesktopGrant } from "@t3tools/contracts";
@@ -382,7 +382,7 @@ interface Forward extends Listener {
   stateDir: string;
   preferred: NonNullable<Route["apps"]>;
   retry?: NodeJS.Timeout;
-  activeOwner?: string | undefined;
+  activeGithub?: DesktopGithubAccess;
   githubRetry?: NodeJS.Timeout;
   githubSetup?: Promise<void>;
   pilot: boolean;
@@ -742,21 +742,12 @@ async function recover(f: Forward, preferred?: Route["apps"]) {
   } else await setupGithub(f, target);
   f.started = row.started;
 }
-// The launcher may adopt a newer or independently running server. Never report
-// restricted mode unless the guest process actually started with that owner.
-const verifyRestrictedServer = String.raw`
-info=$("$T3CODE_HOME/ssh-launch/devcontainer/run-t3.sh" __ssh-helper runtime-port "$T3CODE_HOME/userdata/server-runtime.json")
-pid=$(printf %s "$info" | cut -d " " -f 1)
-if ! tr '\0' '\n' < "/proc/$pid/environ" | grep -Fxq "T3CODE_GITHUB_OWNER=$T3CODE_GITHUB_OWNER"; then
-  echo "Stop the existing guest T3 server before enabling restricted GitHub access." >&2
-  exit 1
-fi
-`;
 async function launch(f: Forward, target: DesktopDevcontainer) {
   const script = f.pilot
     ? await Runtime.install(target, f.version)
     : buildRemoteLaunchScript({ archiveVersion: f.version });
-  const owner = typeof f.github === "string" ? f.github : undefined;
+  const access = f.github;
+  const owner = typeof access === "string" ? access : undefined;
   if (owner && !/^[a-z0-9][a-z0-9-]{0,38}$/u.test(owner)) throw new Error("Invalid GitHub owner.");
   const output = await Runtime.execute(
     target,
@@ -774,12 +765,12 @@ async function launch(f: Forward, target: DesktopDevcontainer) {
         (owner ? "export T3CODE_GITHUB_OWNER=" + owner + "\n" : "unset T3CODE_GITHUB_OWNER\n") +
         prepareGithub) +
       'export T3CODE_HOME="$HOME/.t3"\n' +
-      (owner ? "(\n" + script + "\n)\n" + verifyRestrictedServer : script),
+      (access ? "(\n" + script + "\n)\n" + verifyGithubMode : script),
   );
   const { remotePort, remoteHost } = JSON.parse(output.split("\n").at(-1) ?? "{}");
   if (!validPort(remotePort) || (remoteHost && remoteHost !== "127.0.0.1"))
     throw new Error("Expected an IPv4 loopback server in the devcontainer.");
-  f.activeOwner = owner;
+  f.activeGithub = access;
   f.remotePort = remotePort;
   void reconnectMcp(f).catch(() => undefined);
 }
@@ -805,6 +796,8 @@ async function startGithub(f: Forward, target: DesktopDevcontainer) {
   f.stopGithub = undefined;
   if (f.github && forwards.get(f.id) === f) {
     const access = f.github;
+    if (access !== f.activeGithub)
+      throw new Error("Guest GitHub mode changed. Reconnect the devcontainer.");
     const dispose: () => void = await shareGithub(
       f.id,
       target.user,
@@ -884,7 +877,7 @@ export async function prepareHostGithub(
       return async () => {
         if (f.checking) await f.checking.catch(() => undefined);
         check();
-        if (f.activeOwner !== (typeof enabled === "string" ? enabled : undefined)) {
+        if (f.activeGithub !== enabled) {
           f.started = "";
           await ensureRunning(f);
           check();

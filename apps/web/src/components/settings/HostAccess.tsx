@@ -298,10 +298,10 @@ export function GithubAccess({
       {typeof value === "string" ? (
         <p className="text-muted-foreground">
           <T>
-            This container can read and retain the token for all selected repositories. Set it on
-            the host with
+            This container can read and retain the token for all selected repositories. From the T3
+            Code checkout root on the host, run
           </T>{" "}
-          <code>t3-github-token {value}</code>
+          <code>scripts/t3-github-token.sh {value}</code>
         </p>
       ) : null}
     </div>

@@ -109,6 +109,26 @@ export PATH="$bin:$PATH"
 umask 022
 `;
 
+// The launcher may adopt a newer or independently running server. Never report
+// a successful grant unless the running server uses the same credential socket.
+export const verifyGithubMode = String.raw`
+info=$("$T3CODE_HOME/ssh-launch/devcontainer/run-t3.sh" __ssh-helper runtime-port "$T3CODE_HOME/userdata/server-runtime.json")
+pid=$(printf %s "$info" | cut -d " " -f 1)
+if ! perl -e '
+  open my $file, "<", "/proc/$ARGV[0]/environ" or exit 1;
+  local $/ = "\0";
+  my $owner = "";
+  while (<$file>) {
+    chomp;
+    $owner = $1 if /^T3CODE_GITHUB_OWNER=(.*)$/;
+  }
+  exit($owner eq ($ENV{T3CODE_GITHUB_OWNER} // "") ? 0 : 1);
+' "$pid"; then
+  echo "Stop the existing guest T3 server before changing GitHub access." >&2
+  exit 1
+fi
+`;
+
 const broker = String.raw`use IO::Socket::UNIX; use IO::Select;
 $|=1; $SIG{PIPE}="IGNORE"; umask 0077;
 my $path="$ENV{HOME}/.t3/ssh-launch/devcontainer/$ARGV[0]";
@@ -201,7 +221,13 @@ export async function restrictedToken(owner: string, folder: string) {
       (error, stdout) => {
         const token = stdout.trim();
         if (error || !/^github_pat_[a-zA-Z0-9_]+$/u.test(token))
-          reject(new Error("Run t3-github-token " + owner + " on the desktop first."));
+          reject(
+            new Error(
+              "From the T3 Code checkout root on the host, run scripts/t3-github-token.sh " +
+                owner +
+                ".",
+            ),
+          );
         else resolve(token);
       },
     );

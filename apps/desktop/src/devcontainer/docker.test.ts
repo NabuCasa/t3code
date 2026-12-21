@@ -489,3 +489,37 @@ it.skipIf(NodeProcess.platform !== "linux")(
     }
   },
 );
+
+it.skipIf(NodeProcess.platform !== "linux")(
+  "rejects retained servers using a different GitHub socket in either direction",
+  async () => {
+    const home = await NodeFSP.mkdtemp("/tmp/t3-mode-");
+    const dir = home + "/ssh-launch/devcontainer";
+    const exec = NodeUtil.promisify(NodeChildProcess.execFile);
+    try {
+      await NodeFSP.mkdir(dir, { recursive: true });
+      await NodeFSP.writeFile(dir + "/run-t3.sh", '#!/bin/sh\ncat "$T3CODE_HOME/pid"\n', {
+        mode: 0o700,
+      });
+      // /proc retains the startup environment even after the launcher changes its selection.
+      const check = (running: string, requested: string) =>
+        exec(
+          "sh",
+          [
+            "-c",
+            'set -eu; echo $$ > "$T3CODE_HOME/pid"; export T3CODE_GITHUB_OWNER="$1"\n' +
+              Github.verifyGithubMode,
+            "test",
+            requested,
+          ],
+          { env: { PATH: "/usr/bin:/bin", T3CODE_HOME: home, T3CODE_GITHUB_OWNER: running } },
+        );
+      await check("example", "example");
+      await check("", "");
+      await expect(check("example", "")).rejects.toThrow("Stop the existing guest");
+      await expect(check("", "example")).rejects.toThrow("Stop the existing guest");
+    } finally {
+      await NodeFSP.rm(home, { recursive: true, force: true });
+    }
+  },
+);
