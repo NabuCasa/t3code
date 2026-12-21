@@ -6,7 +6,7 @@ import { remoteHome } from "./runtime.ts";
 import * as NodeTimers from "node:timers";
 
 // Only T3's child processes pick up this wrapper. No changes to gh's config or the user's shell.
-export const prepareGithub = `set -eu
+export const prepareGithub = String.raw`set -eu
 bin="$HOME/.t3/ssh-launch/devcontainer/bin"
 mkdir -p "$bin"
 umask 077
@@ -15,16 +15,50 @@ cat > "$bin/gh.next.$$" <<'WRAPPER'
 use IO::Socket::UNIX;
 my $base = "$ENV{HOME}/.t3/ssh-launch/devcontainer";
 $ENV{PATH} = join(":", grep { $_ ne "$base/bin" } split /:/, $ENV{PATH});
-# T3 asks for the active login before requesting its token by name. The
-# container's saved login does not identify the broker's current account.
+# GH_TOKEN also applies to *.ghe.com. Keep enterprise and ambiguous
+# destinations on the guest's own credentials, before opening the socket.
+sub github_com {
+  my ($host, $repo) = (undef, $ENV{GH_REPO});
+  for (my $i = 0; $i < @ARGV; $i++) {
+    my $arg = $ARGV[$i];
+    if ($arg =~ /^(?:--host(?:name)?|-h)$/) {
+      $host = $ARGV[++$i] // "";
+    } elsif ($arg =~ /^(?:--host(?:name)?=|-h=?)(.*)$/) {
+      $host = $1;
+    } elsif ($arg eq "--repo" || $arg eq "-R") {
+      $repo = $ARGV[++$i];
+    } elsif ($arg =~ /^(?:--repo=|-R=?)(.+)$/) {
+      $repo = $1;
+    }
+    return 0 if defined($host) && lc($host) ne "github.com";
+  }
+  return 0 if grep { /(?:\.ghe\.com|github\.localhost)(?:[:\/]|$)/i } (@ARGV, $ENV{GH_REPO} // "");
+  return 0 if $repo && $repo =~ m{^(?:https?://)?([^/]+)/[^/]+/[^/]+}i && lc($1) ne "github.com";
+  return 1 if defined $host;
+  return 0 if $ENV{GH_HOST} && lc($ENV{GH_HOST}) ne "github.com";
+  # gh can infer its host from a saved login or a repository remote.
+  my $config = $ENV{GH_CONFIG_DIR} || (($ENV{XDG_CONFIG_HOME} || "$ENV{HOME}/.config") . "/gh");
+  if (-e "$config/hosts.yml") {
+    open my $file, "<", "$config/hosts.yml" or return 0;
+    while (<$file>) { return 0 if /^(?!github\.com:)\S+:/i; }
+  }
+  if (open my $git, "-|", "git remote -v 2>/dev/null") {
+    while (<$git>) {
+      return 0 if m{^\S+\s+(?:[a-z]+://)?(?:[^/\s@]+@)?([^/:\s]+)[:/]}i && lc($1) ne "github.com";
+    }
+  }
+  return 1;
+}
 # A named token lookup belongs to the guest's own gh store even if the
 # broker is temporarily unable to obtain a token.
 my $named = @ARGV >= 3 && $ARGV[0] eq "auth" && $ARGV[1] eq "token" &&
   grep { /^(?:--user(?:=|$)|-u)/ } @ARGV;
-if (!$named && !$ENV{GH_TOKEN} && !$ENV{GITHUB_TOKEN} && (my $socket = IO::Socket::UNIX->new(Peer=>"$base/github.sock"))) {
+if (!$named && !$ENV{GH_TOKEN} && !$ENV{GITHUB_TOKEN} && -S "$base/github.sock" && github_com() &&
+    (my $socket = IO::Socket::UNIX->new(Peer=>"$base/github.sock"))) {
   my $token = <$socket>;
-  die "Host GitHub authentication unavailable" unless $token && $token =~ /^\\S+$/;
+  die "Host GitHub authentication unavailable" unless $token && $token =~ /^\S+$/;
   chomp $token;
+  # The saved login would cause T3 to request the guest token by name.
   exit 1 if join(" ", @ARGV) eq "config get user --host github.com";
   $ENV{GH_TOKEN}=$token;
   close $socket;

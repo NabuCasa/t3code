@@ -1,3 +1,8 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Exercise the installed Perl wrapper against a temporary Unix socket and a stub CLI.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeUtil from "node:util";
+/* oxlint-enable effecttsgo/node-builtin-import */
 import * as NodeProcess from "node:process";
 import * as NodeModule from "node:module";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Match the child process stderr stream used by the relay.
@@ -370,3 +375,63 @@ it("keeps only one provisional listener for racing attaches until the catalog wr
     for (const server of active()) server.close();
   }
 });
+
+it.skipIf(NodeProcess.platform !== "linux")(
+  "only asks the broker for github.com credentials",
+  async () => {
+    const home = await NodeFSP.mkdtemp("/tmp/t3-gh-");
+    const dir = home + "/.t3/ssh-launch/devcontainer";
+    const env = { HOME: home, GH_CONFIG_DIR: home, PATH: home + ":/usr/bin:/bin" };
+    const exec = NodeUtil.promisify(NodeChildProcess.execFile);
+    const requests = vi.fn();
+    const server = NodeNet.createServer((socket) => {
+      requests();
+      socket.end("fixture\n");
+    });
+    try {
+      await exec("sh", ["-c", Github.prepareGithub], { env });
+      await NodeFSP.writeFile(
+        home + "/gh",
+        '#!/bin/sh\nif [ "$GH_TOKEN" = fixture ]; then echo shared; else echo guest; fi\n',
+        { mode: 0o700 },
+      );
+      await new Promise<void>((resolve, reject) =>
+        server.once("error", reject).listen(dir + "/github.sock", resolve),
+      );
+      const run = async (args: string, extra = {}) =>
+        (
+          await exec(dir + "/bin/gh", args.split(" "), { cwd: home, env: { ...env, ...extra } })
+        ).stdout.trim();
+      expect(await run("api user")).toBe("shared");
+      expect(await run("auth token --hostname github.com")).toBe("shared");
+      for (const args of [
+        "api --hostname acme.ghe.com user",
+        "auth token --hostname=acme.ghe.com",
+        "auth token -h acme.ghe.com",
+        "auth token -hacme.ghe.com",
+        "auth token --hostname git.example.com",
+        "auth token --hostname github.com --user guest",
+      ]) {
+        expect(await run(args)).toBe("guest");
+      }
+      await NodeFSP.writeFile(home + "/hosts.yml", "acme.ghe.com:\n    user: guest\n");
+      expect(await run("auth token")).toBe("guest");
+      await NodeFSP.unlink(home + "/hosts.yml");
+      expect(await run("api user", { GH_HOST: "acme.ghe.com" })).toBe("guest");
+      expect(await run("pr list -R acme.ghe.com/org/repo")).toBe("guest");
+      expect(await run("pr list", { GH_REPO: "acme.ghe.com/org/repo" })).toBe("guest");
+      expect(await run("auth token --hostname github.com", { GH_TOKEN: "explicit" })).toBe("guest");
+      expect(await run("pr list --repo=git.example.com/org/repo")).toBe("guest");
+      await NodeFSP.writeFile(
+        home + "/git",
+        "#!/bin/sh\necho 'origin git@acme.ghe.com:org/repo.git (fetch)'\n",
+        { mode: 0o700 },
+      );
+      expect(await run("pr list")).toBe("guest");
+      expect(requests).toHaveBeenCalledTimes(2);
+    } finally {
+      server.close();
+      await NodeFSP.rm(home, { recursive: true, force: true });
+    }
+  },
+);
