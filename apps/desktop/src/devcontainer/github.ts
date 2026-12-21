@@ -15,10 +15,13 @@ cat > "$bin/gh.next.$$" <<'WRAPPER'
 use IO::Socket::UNIX;
 my $base = "$ENV{HOME}/.t3/ssh-launch/devcontainer";
 $ENV{PATH} = join(":", grep { $_ ne "$base/bin" } split /:/, $ENV{PATH});
-if (my $socket = IO::Socket::UNIX->new(Peer=>"$base/github.sock")) {
+# T3 asks for the active login before requesting its token by name. The
+# container's saved login does not identify the broker's current account.
+if (!$ENV{GH_TOKEN} && !$ENV{GITHUB_TOKEN} && (my $socket = IO::Socket::UNIX->new(Peer=>"$base/github.sock"))) {
   my $token = <$socket>;
   die "Host GitHub authentication unavailable" unless $token && $token =~ /^\\S+$/;
   chomp $token;
+  exit 1 if join(" ", @ARGV) eq "config get user --host github.com";
   $ENV{GH_TOKEN}=$token;
   close $socket;
 }
@@ -82,7 +85,12 @@ function hostToken() {
       },
       (error, stdout) => {
         const token = stdout.trim();
-        if (error || !/^\S+$/u.test(token))
+        // Do not silently substitute a stored account for an environment override,
+        // or forward an injected credential that was never saved with gh.
+        const override = NodeProcess.env.GH_TOKEN || NodeProcess.env.GITHUB_TOKEN;
+        if (override && override.trim() !== token)
+          reject(new Error("Host GitHub environment token differs from the saved CLI login."));
+        else if (error || !/^\S+$/u.test(token))
           reject(new Error("Sign in to GitHub CLI on the host first."));
         else resolve(token);
       },

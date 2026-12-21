@@ -156,7 +156,7 @@ mv -T "$tmp" "$dest"`,
       ],
       await NodeFS.promises.readFile(archive),
     );
-  const options = { archiveVersion: version };
+  const options = { archiveVersion: version, recheckManagedServer: true };
   const original = buildRemoteT3RunnerScript(options).trimEnd();
   const launch = buildRemoteLaunchScript(options);
   if (!launch.includes(original)) throw new Error("Unknown T3 launcher.");

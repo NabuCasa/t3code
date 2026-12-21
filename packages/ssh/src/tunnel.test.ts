@@ -1387,7 +1387,7 @@ const canBind = (port) =>
     try {
       const runtime = JSON.parse(fs.readFileSync(a, "utf8"));
       const order = runtime.serverVersion.localeCompare(version, "en", { numeric: true });
-      if (String(runtime.pid) === b && order >= 0) return;
+      if (String(runtime.pid) === b && order >= 0 && !fs.existsSync(process.env.HOME + "/missing-service")) return;
     } catch {}
   }
   process.exitCode = 1;
@@ -1473,15 +1473,18 @@ const canBind = (port) =>
           }),
         ),
       );
-      const tryConnect = (archiveVersion: string) =>
+      const tryConnect = (archiveVersion: string, recheckManagedServer = false) =>
         Effect.gen(function* () {
           const launch = `${root}/launch-${archiveVersion}.sh`;
-          yield* fs.writeFileString(launch, SshTunnel.buildRemoteLaunchScript({ archiveVersion }));
+          yield* fs.writeFileString(
+            launch,
+            SshTunnel.buildRemoteLaunchScript({ archiveVersion, recheckManagedServer }),
+          );
           return yield* runScript(home, [launch, "test-state"]);
         });
-      const connect = (archiveVersion: string) =>
+      const connect = (archiveVersion: string, recheckManagedServer = false) =>
         Effect.gen(function* () {
-          const result = yield* tryConnect(archiveVersion);
+          const result = yield* tryConnect(archiveVersion, recheckManagedServer);
           assert.equal(result.exitCode, 0, result.stderr);
           const pid = yield* readManagedPid;
           launchedPids.add(pid);
@@ -1489,8 +1492,27 @@ const canBind = (port) =>
         });
       const timeoutDuringMigration = (waits: number) =>
         fs.writeFileString(`${home}/migration-timeouts`, String(waits));
-      return { tryConnect, connect, readManagedPid, readServerVersion, timeoutDuringMigration };
+      const loseService = fs.writeFileString(`${home}/missing-service`, "");
+      return {
+        tryConnect,
+        connect,
+        loseService,
+        readManagedPid,
+        readServerVersion,
+        timeoutDuringMigration,
+      };
     });
+
+  it.live.skipIf(windowsHost)("only a guest rechecks services with an unchanged runner", () =>
+    Effect.gen(function* () {
+      const { connect, loseService } = yield* prepareLaunch(["0.1.6"]);
+      const pid = yield* connect("0.1.6");
+      assert.equal(yield* connect("0.1.6", true), pid);
+      yield* loseService;
+      assert.equal(yield* connect("0.1.6"), pid);
+      assert.notEqual(yield* connect("0.1.6", true), pid);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
 
   it.live.skipIf(windowsHost)(
     "a reconnect from an older client keeps a newer managed server running",

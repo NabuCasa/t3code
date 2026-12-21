@@ -4,6 +4,7 @@
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
+import * as NodePath from "node:path";
 
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -168,10 +169,12 @@ export const keepsRunningServer = (
 // A bundled Linux guest can have the release version and a different executable.
 // Only the managed launcher calls keep-server, after checking process ownership.
 const bundledGuest = process.env.T3CODE_MCP_GUEST === "1";
-function matchesBuild(pid: number) {
+function matchesBuild(pid: number, runtimeFile: string) {
   if (!bundledGuest) return true;
   try {
-    return NodeFS.readlinkSync("/proc/" + pid + "/exe") === process.execPath;
+    if (NodeFS.readlinkSync("/proc/" + pid + "/exe") !== process.execPath) return false;
+    const socket = NodePath.join(NodePath.dirname(runtimeFile), "guest-mcp.sock");
+    return NodeFS.statSync(socket, { throwIfNoEntry: false })?.isSocket() === true;
   } catch {
     return true;
   }
@@ -185,7 +188,9 @@ const keepServer = Command.make("keep-server", {
       const runtimeJson = NodeFS.existsSync(runtimeFile)
         ? NodeFS.readFileSync(runtimeFile, "utf8")
         : "";
-      if (!keepsRunningServer(runtimeJson, pid, packageJson.version, matchesBuild(pid)))
+      if (
+        !keepsRunningServer(runtimeJson, pid, packageJson.version, matchesBuild(pid, runtimeFile))
+      )
         process.exitCode = 1;
     }),
   ),
