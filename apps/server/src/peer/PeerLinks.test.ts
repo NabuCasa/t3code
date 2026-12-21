@@ -645,3 +645,37 @@ it.effect(
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
+
+it.effect(
+  "a desktop tunnel must answer as the paired environment before receiving a link code",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const b = yield* serveB(box);
+        const a = yield* makeA(laptop);
+        const access = "approval-required" as const;
+        const pairing = yield* b.auth.issuePairingCredential({ access, purpose: "peer-link" });
+        const input = {
+          url: b.url.replace("127.0.0.1", "localhost"),
+          pairingCode: pairing.credential,
+          access,
+          expectedEnvironmentId: box.environmentId,
+          desktopTunnel: true,
+        };
+        const wrong = yield* a.links
+          .link({ ...input, expectedEnvironmentId: laptop.environmentId })
+          .pipe(Effect.flip);
+        expect(wrong.answeredAs).toBe(box.label);
+        const multiple = yield* a.links
+          .link({ ...input, alternateUrls: [input.url] })
+          .pipe(Effect.flip);
+        expect(multiple.message).toContain("is this machine");
+        expect(yield* linkedSessions(b)).toEqual([]);
+        expect(yield* a.links.link(input)).toMatchObject({
+          environmentId: box.environmentId,
+          access,
+          urls: [input.url],
+        });
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);

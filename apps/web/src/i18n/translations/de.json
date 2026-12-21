@@ -1,4 +1,6 @@
 {
+  "331feecbfd1a6ac7": "Umgebung ohne Agentenzugriff hinzugefügt",
+  "dd42e3ce85f61d44": "Desktop-Agenten und vertrauenswürdigen Containern erlauben, hier mit Genehmigung zu arbeiten",
   "1c1ddbbd4567f2ab": "Deaktiviert",
   "b2df99e263dc559a": "Eingeschränktes Token",
   "3b1ea68c9372a5f0": "Dieser Container kann das Token für alle ausgewählten Repositorys lesen und speichern. Im Stammverzeichnis des T3 Code-Checkouts auf dem Host ausführen",

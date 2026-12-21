@@ -450,7 +450,17 @@ export function sendsTokenInClear(
 /** Routes a connect may use: none sends a paired token over plain HTTP it wasn't paired over. */
 export function usableRoutes(entry: ConnectionCatalogEntry): ReadonlyArray<ConnectionRoute> {
   const routes = connectionRoutes(entry);
-  return routes.filter((route) => !sendsTokenInClear(routes, route));
+  // Keep saved addresses intact, but never select a tailnet or ambiguous
+  // shared-address-space IP for automatic failover when the desktop opts out.
+  const disabled = (globalThis as { desktopBridge?: { disableTailscale?: boolean } }).desktopBridge
+    ?.disableTailscale;
+  return routes.filter((route) => {
+    if (disabled) {
+      const kind = connectionRouteKind(route);
+      if (kind === "tailnet" || kind === "vpn") return false;
+    }
+    return !sendsTokenInClear(routes, route);
+  });
 }
 
 export interface ReportedEndpoint {

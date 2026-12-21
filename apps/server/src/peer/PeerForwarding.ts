@@ -1,3 +1,4 @@
+import { sharedNames } from "../mcp/SharedMcp.ts";
 import {
   type EnvironmentId,
   OrchestratorMcpFailure,
@@ -317,7 +318,9 @@ const make = Effect.gen(function* () {
           expiresAt: DateTime.formatIso(link.expiresAt),
           lastError: link.lastError,
         })),
-        notListed: NOT_LISTED,
+        notListed: sharedNames().includes("t3-code")
+          ? "Check host-t3-code's t3_environment_links before requesting a link. For a desktop-linked machine use host-t3-code for project and thread calls, including t3_thread_launch. Do not request another guest link."
+          : NOT_LISTED,
       };
     },
   );

@@ -1,3 +1,5 @@
+import { prepareDesktopLink } from "~/state/peerPairingCode";
+import { peerLinkEnvironment } from "~/state/peerLinks";
 import { useDevcontainerPicker } from "./useDevcontainerPicker";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
@@ -52,7 +54,11 @@ import {
 } from "~/connection/onboarding";
 import { useEnvironmentQuery } from "~/state/query";
 import { desktopSshHostsStateAtom, filterDiscoveredSshHosts } from "~/state/desktopSshHosts";
-import { type EnvironmentPresentation, useRelayEnvironmentDiscovery } from "~/state/environments";
+import {
+  type EnvironmentPresentation,
+  usePrimaryEnvironmentId,
+  useRelayEnvironmentDiscovery,
+} from "~/state/environments";
 import type { AddEnvironmentPrefill } from "~/state/linkedThreadView";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { primaryServerKeybindingsAtom } from "~/state/server";
@@ -104,6 +110,10 @@ export function AddEnvironmentDialog({
     !routeTarget &&
     !prefill;
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
+  const primaryId = usePrimaryEnvironmentId();
+  const [linkAgents, setLinkAgents] = useState(false);
+  const prepareLink = useAtomCommand(prepareDesktopLink, { reportFailure: false });
+  const link = useAtomCommand(peerLinkEnvironment.link, { reportFailure: false });
   const connectPairing = useAtomCommand(connectPairingAtom, { reportFailure: false });
   const connectSshEnvironment = useAtomCommand(connectSshEnvironmentAtom, {
     reportFailure: false,
@@ -176,6 +186,7 @@ export function AddEnvironmentDialog({
       savedBackendSessionRef.current += 1;
       setIsAddingSavedBackend(false);
       setAttaching(null);
+      setLinkAgents(false);
       setSavedBackendMode("remote");
       setSavedBackendHost(prefill?.host ?? "");
       setSavedBackendPairingCode("");
@@ -312,6 +323,30 @@ export function AddEnvironmentDialog({
       return;
     }
 
+    if (linkAgents && desktopBridge && primaryId && !routeTarget && !container) {
+      const prepared = await prepareLink({ environmentId: result.value, input: {} });
+      if (session !== savedBackendSessionRef.current) return;
+      const linked =
+        prepared._tag === "Failure"
+          ? prepared
+          : await link({
+              environmentId: primaryId,
+              input: { ...prepared.value, expectedEnvironmentId: result.value },
+            });
+      if (session !== savedBackendSessionRef.current) return;
+      if (linked._tag === "Failure") {
+        handleOpenChange(false);
+        const error = squashAtomCommandFailure(linked);
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt`Environment added without agent access`,
+            description: thrownErrorMessage(error, m) ?? String(error),
+          }),
+        );
+        return;
+      }
+    }
     const selected = container && pendingGrants[container.id];
     if (container && selected && desktopBridge?.shareHostMcp) {
       try {
@@ -566,6 +601,17 @@ export function AddEnvironmentDialog({
         </div>
       ) : null}
       {renderRemoteFields()}
+      {desktopBridge && primaryId && !routeTarget ? (
+        <label className="flex items-center gap-2 text-xs">
+          <input
+            type="checkbox"
+            checked={linkAgents}
+            disabled={isAddingSavedBackend}
+            onChange={(event) => setLinkAgents(event.currentTarget.checked)}
+          />
+          <T>Allow desktop agents and trusted containers to work here with approval</T>
+        </label>
+      ) : null}
       {error ? <p className="text-xs text-destructive">{error}</p> : null}
       <Button
         variant="outline"
@@ -743,7 +789,9 @@ export function AddEnvironmentDialog({
           </DialogTitle>
           <DialogDescription>
             {routeTarget
-              ? gt`Pair this machine again over another address, such as its Tailscale name. It joins the existing routes instead of adding a second machine.`
+              ? desktopBridge?.disableTailscale
+                ? gt`Add a route to ${{ environment: routeTarget.label }}`
+                : gt`Pair this machine again over another address, such as its Tailscale name. It joins the existing routes instead of adding a second machine.`
               : prefill
                 ? gt`Create a pairing code on ${{ environment: prefill.label }}, in its Settings → Sharing & access or with \`t3 auth pairing create\`, and enter it here.`
                 : gt`Pair another environment to this client.`}

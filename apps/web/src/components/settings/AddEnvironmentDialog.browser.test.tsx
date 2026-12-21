@@ -15,6 +15,15 @@ const mocks = vi.hoisted(() => ({
   connectPairing: vi.fn<(input: unknown) => Promise<AtomCommandResult<void, Error>>>(async () =>
     AsyncResult.success(undefined),
   ),
+  prepare: vi.fn(async () =>
+    AsyncResult.success({
+      url: "http://127.0.0.1:3773",
+      desktopTunnel: true,
+      access: "approval-required",
+      pairingCode: "agent-code",
+    }),
+  ),
+  link: vi.fn(async () => AsyncResult.success(undefined)),
   refresh: () => {},
 }));
 
@@ -36,8 +45,17 @@ vi.mock(import("~/state/query"), async (original) => ({
     refresh: mocks.refresh,
   })) as never,
 }));
+vi.mock(import("~/state/peerPairingCode"), async (original) => ({
+  ...(await original()),
+  prepareDesktopLink: mocks.prepare as never,
+}));
+vi.mock(import("~/state/peerLinks"), async (original) => ({
+  ...(await original()),
+  peerLinkEnvironment: { link: mocks.link } as never,
+}));
 vi.mock(import("~/state/environments"), async (original) => ({
   ...(await original()),
+  usePrimaryEnvironmentId: () => EnvironmentId.make("desktop"),
   useRelayEnvironmentDiscovery: (() => ({ environments: new Map() })) as never,
 }));
 vi.mock(import("~/state/server"), async (original) => ({
@@ -299,6 +317,32 @@ describe("AddEnvironmentDialog", () => {
     await expect.element(orchestration).not.toBeChecked();
     expect(update).toHaveBeenLastCalledWith("box", []);
     expect(attach).not.toHaveBeenCalled();
+  });
+
+  it("links only from the desktop with a separate agent code when selected", async () => {
+    using _bridge = setup();
+    const vm = EnvironmentId.make("vm");
+    mocks.connectPairing.mockResolvedValueOnce(AsyncResult.success(vm) as never);
+    await using _screen = await render(
+      <Owner prefill={{ environmentId: vm, label: "vm", host: "127.0.0.1:3773" }} />,
+    );
+    await userEvent.fill(page.getByPlaceholder("PAIRCODE"), "PAIRCODE");
+    await userEvent.click(page.getByRole("checkbox", { name: /Allow desktop agents/ }));
+    await userEvent.click(
+      page.getByRole("dialog").getByRole("button", { name: "Add environment" }),
+    );
+    await vi.waitFor(() =>
+      expect(mocks.link).toHaveBeenCalledWith({
+        environmentId: "desktop",
+        input: {
+          expectedEnvironmentId: vm,
+          url: "http://127.0.0.1:3773",
+          desktopTunnel: true,
+          access: "approval-required",
+          pairingCode: "agent-code",
+        },
+      }),
+    );
   });
 
   it("pairs with a machine chosen elsewhere only if it answers as that machine", async () => {

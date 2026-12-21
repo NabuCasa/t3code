@@ -1,4 +1,6 @@
 {
+  "331feecbfd1a6ac7": "Environnement ajouté sans accès pour les agents",
+  "dd42e3ce85f61d44": "Autoriser les agents du bureau et les conteneurs de confiance à travailler ici avec approbation",
   "1c1ddbbd4567f2ab": "Désactivé",
   "b2df99e263dc559a": "Jeton limité",
   "3b1ea68c9372a5f0": "Ce conteneur peut lire et conserver le jeton de tous les dépôts sélectionnés. Depuis la racine du dépôt T3 Code sur l’hôte, exécutez",

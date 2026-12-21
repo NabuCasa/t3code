@@ -1,4 +1,6 @@
 {
+  "331feecbfd1a6ac7": "Dodano środowisko bez dostępu dla agentów",
+  "dd42e3ce85f61d44": "Zezwalaj agentom aplikacji i zaufanym kontenerom na pracę tutaj po zatwierdzeniu",
   "1c1ddbbd4567f2ab": "Wyłączono",
   "b2df99e263dc559a": "Ograniczony token",
   "3b1ea68c9372a5f0": "Kontener może odczytać i zachować token wszystkich wybranych repozytoriów. W katalogu głównym repozytorium T3 Code na hoście uruchom",

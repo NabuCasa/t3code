@@ -1,4 +1,6 @@
 {
+  "331feecbfd1a6ac7": "Environment added without agent access",
+  "dd42e3ce85f61d44": "Allow desktop agents and trusted containers to work here with approval",
   "1c1ddbbd4567f2ab": "Disabled",
   "b2df99e263dc559a": "Restricted token",
   "3b1ea68c9372a5f0": "This container can read and retain the token for all selected repositories. From the T3 Code checkout root on the host, run",

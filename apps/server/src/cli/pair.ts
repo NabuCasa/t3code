@@ -100,9 +100,10 @@ export class IncompatibleServerProtocolError extends Schema.TaggedError<Incompat
 
 export class TailscaleUnavailableError extends Schema.TaggedError<TailscaleUnavailableError>()(
   "TailscaleUnavailableError",
-  { cause: Schema.Defect() },
+  { cause: Schema.Defect(), disabled: Schema.optionalKey(Schema.Boolean) },
 ) {
   override get message(): string {
+    if (this.disabled) return "Tailscale is disabled for this T3 server.";
     return "Could not talk to Tailscale. Is tailscaled running? Try `tailscale status`.";
   }
 }
@@ -565,7 +566,10 @@ export const pairCommand = Command.make("pair", {
 
       const notes: Array<string> = [];
       let pairingBaseUrl: string;
+      const noTailnet = (yield* HostProcess.Environment).T3CODE_DISABLE_TAILSCALE === "1";
       if (flags.tailscale) {
+        if (noTailnet)
+          return yield* new TailscaleUnavailableError({ cause: "disabled", disabled: true });
         // Serve stays on after this command exits, so refuse before turning it on.
         const policy = yield* ManagedPolicy.ManagedPolicy.pipe(Effect.provide(ManagedPolicy.layer));
         if (!ManagedLimits.allowsRemoteClients(policy)) {
@@ -588,11 +592,15 @@ export const pairCommand = Command.make("pair", {
             Option.filter(flags.baseDir, (dir) => dir.trim().length > 0),
           );
           notes.push(
-            `This URL is only reachable from this machine. To reach it from your other devices, run \`${upCommand}\`, or re-run with --tailscale.`,
+            noTailnet
+              ? "This URL works locally or through an SSH tunnel."
+              : `This URL is only reachable from this machine. To reach it from your other devices, run \`${upCommand}\`, or re-run with --tailscale.`,
           );
         } else if (target.state.privateNetworkOnly) {
           notes.push(
-            "This URL works only from this machine's local network. From elsewhere, re-run with --tailscale or use T3 Connect.",
+            noTailnet
+              ? "This URL works only on the local network."
+              : "This URL works only from this machine's local network. From elsewhere, re-run with --tailscale or use T3 Connect.",
           );
         }
         if (target.variant === "dev" && target.state.devUrl === undefined) {

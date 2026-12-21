@@ -9,6 +9,8 @@ import {
   type AuthMcpClientAccess,
   type AuthPairingCredentialResult,
 } from "@t3tools/contracts";
+import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
+import * as Stream from "effect/Stream";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import type * as HttpClient from "effect/http/HttpClient";
@@ -97,6 +99,53 @@ const mintOnEnvironment = Effect.fnUntraced(function* (payload: AuthCreatePairin
   }
   return yield* mintPairingCredential(prepared.value, payload);
 });
+
+/** Registration returns before the authenticated connection is ready. Mint on
+ * that connection and pin the link to its origin, never a peer advertisement. */
+export function createDesktopLinkCommand<R, E>(
+  runtime: Atom.AtomRuntime<EnvironmentRegistry | HttpClient.HttpClient | R, E>,
+) {
+  return createEnvironmentCommand(runtime, {
+    label: "environment-data:desktop-link:prepare",
+    execute: Effect.fn("clientRuntime.prepareDesktopLink")(function* (
+      _input: Record<string, never>,
+    ) {
+      const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+      const ready = yield* SubscriptionRef.changes(supervisor.prepared).pipe(
+        Stream.filter(Option.isSome),
+        Stream.map((value) => value.value),
+        Stream.runHead,
+        Effect.timeout("15 seconds"),
+      );
+      const prepared = Option.getOrThrow(ready);
+      const url = new URL(prepared.httpBaseUrl);
+      const desktopTunnel = isLocalLoopbackHost(url.hostname);
+      if (
+        prepared.target._tag === "RelayConnectionTarget" ||
+        url.pathname !== "/" ||
+        !(url.protocol === "https:" || (desktopTunnel && url.protocol === "http:"))
+      ) {
+        return yield* new PeerPairingCodeError({
+          reason: "unavailable",
+          cause: "Use HTTPS or a local SSH tunnel.",
+        });
+      }
+      const access = "approval-required" as const;
+      const minted = yield* mintPairingCredential(prepared, {
+        label: PEER_PAIRING_CODE_LABEL,
+        access,
+        purpose: "peer-link",
+      });
+      if (minted.purpose !== "peer-link" || minted.access !== access) {
+        return yield* new PeerPairingCodeError({
+          reason: "unavailable",
+          cause: "Unexpected link access.",
+        });
+      }
+      return { url: url.origin, desktopTunnel, access, pairingCode: minted.credential };
+    }),
+  });
+}
 
 /**
  * Mints a code on the environment it runs in. Each run mints its own: a code

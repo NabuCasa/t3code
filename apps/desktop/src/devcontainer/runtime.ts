@@ -164,6 +164,7 @@ mv -T "$tmp" "$dest"`,
     original,
     () => `#!/bin/sh
 export T3CODE_MCP_GUEST=1
+${NodeProcess.env.T3CODE_DISABLE_TAILSCALE === "1" ? "export T3CODE_DISABLE_TAILSCALE=1" : ""}
 exec ${dir}/t3 "$@"`,
   );
 }

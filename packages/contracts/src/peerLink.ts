@@ -55,6 +55,8 @@ export const PeerLinkCreateInput = Schema.Struct({
    * skipped, and only those that answer as this one are kept.
    */
   expectedEnvironmentId: Schema.optionalKey(EnvironmentId),
+  /** One explicit desktop tunnel, never an address advertised by the peer. */
+  desktopTunnel: Schema.optionalKey(Schema.Boolean),
   /** What the user calls that environment, to name it when it cannot be reached. */
   expectedLabel: Schema.optionalKey(TrimmedNonEmptyString),
 });

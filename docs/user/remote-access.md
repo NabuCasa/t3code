@@ -139,6 +139,14 @@ Link two T3 Code machines so agents on one can launch, message, delegate to, and
 - **Access boundary**: Agents never get more permissions on the target than the link's access level or their own thread mode. Below Full access, linked agents can only modify threads they started and skip project setup scripts.
 - **Delegation**: Agents can target a linked machine with `delegate_task`, or ask you to link an unlinked machine via an in-thread approval card.
 
+On the desktop, open **Environments → Add environment → Remote link**. Pair with an HTTPS address or the local end of a stable SSH tunnel. Select **Allow desktop agents and trusted containers to work here with approval** to create a supervised link in the same step. Only grant **Host access** to containers you trust with desktop orchestration. The desktop retains the link credential. Removing the outgoing link stops agent access through it without removing the desktop connection.
+
+The tunnel must be available at the same local address after restart. This option does not create an SSH tunnel or allow plain HTTP over the LAN. If the remote session cannot issue a link code, the desktop connection stays saved and the app reports that agent access was not added.
+
+This fork defaults to `T3CODE_DISABLE_TAILSCALE=1` at desktop startup. The desktop and its managed guest servers skip Tailscale discovery and Serve. Automatic routing also excludes shared IPv4 space (100.64.0.0/10), which can include other VPNs. This setting leaves sandbox networking alone. It does not change OS routes or prevent arbitrary hostnames from resolving through a VPN.
+
+For a peer behind a desktop SSH tunnel, link its loopback address on the desktop. Pairing the UI alone gives no agent link. A guest with host orchestration enabled should use `host-t3-code` to list the desktop’s links and launch threads on the same server.
+
 ### Read a linked machine's threads
 
 Open a delegated task or thread link on a linked machine to follow it live (read-only) in the right panel without pairing your client directly. Click **Connect to interact** to pair and take action (one-click if the link has Full access and you can manage access). Files, images, and HTML renders stay on the remote machine until you connect directly.
