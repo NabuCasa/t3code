@@ -268,7 +268,7 @@ function startMcp(f: Forward) {
   }, 30000).unref();
 }
 // Drop live permissions before any fallible keyring access. Additions wait for commit.
-export function reduceHostMcp(id: string, requested: readonly DesktopGrant[]) {
+function reduceHostMcp(id: string, requested: readonly DesktopGrant[]) {
   const f = forwards.get(id);
   const route = f ?? unavailable.get(id);
   if (!route?.grants || (f && !f.saved)) return;
@@ -281,46 +281,57 @@ export function reduceHostMcp(id: string, requested: readonly DesktopGrant[]) {
     void reconnectMcp(f).catch(() => undefined);
   }
 }
-function offlineReduction(id: string, grants: readonly DesktopGrant[]) {
-  const offline = unavailable.get(id);
-  if (!offline || !sameGrants(grants, eligibleGrants(grants, offline.grants ?? [])))
-    throw new Error("Save this environment before changing host access.");
-  return offline;
+// A newer intent supersedes pending validation or persistence for just this permission.
+const githubChanges = new WeakMap<object, symbol>();
+const mcpChanges = new WeakMap<object, symbol>();
+function currentRoute(id: string) {
+  return forwards.get(id) ?? unavailable.get(id);
 }
-export async function catalogWithMcp(
-  raw: string,
+function beginChange(id: string, revisions: WeakMap<object, symbol>) {
+  const route = currentRoute(id);
+  if (!route || forwards.get(id)?.saved === false)
+    throw new Error("Save this environment before changing host access.");
+  const revision = Symbol();
+  revisions.set(route, revision);
+  return () => {
+    if (currentRoute(id) !== route || revisions.get(route) !== revision)
+      throw new Error("Host access changed. Refresh and try again.");
+  };
+}
+
+export async function prepareHostMcp(
   stateDir: string,
   id: string,
   grants: readonly DesktopGrant[],
 ) {
+  const check = beginChange(id, mcpChanges);
+  reduceHostMcp(id, grants);
   const f = forwards.get(id);
-  if (!f?.saved) {
-    offlineReduction(id, grants);
-    return withRoutes(raw, { id, grants });
-  }
+  const existing = currentRoute(id)?.grants ?? [];
   const additions = grants.filter(
-    (g) => !f.grants.some((old) => old.name === g.name && old.pin === g.pin),
+    (g) => !existing.some((old) => old.name === g.name && old.pin === g.pin),
   );
   if (
     additions.length &&
-    !sameGrants(additions, eligibleGrants(additions, await Runtime.available(stateDir)))
+    (!f || !sameGrants(additions, eligibleGrants(additions, await Runtime.available(stateDir))))
   )
     throw new Error("Host sign-ins changed. Refresh and try again.");
-  return withRoutes(raw, { id, grants });
-}
-export async function setHostMcp(stateDir: string, id: string, grants: readonly DesktopGrant[]) {
-  const f = forwards.get(id);
-  if (!f?.saved) {
-    const offline = offlineReduction(id, grants);
-    offline.grants = grants;
-    return;
-  }
-  if (sameGrants(f.grants, grants) && f.stateDir === stateDir) return;
-  revokeShare(id);
-  f.stateDir = stateDir;
-  f.grants = grants;
-  startMcp(f);
-  await reconnectMcp(f).catch(() => undefined);
+  check();
+  return {
+    catalog(raw: string) {
+      check();
+      return withRoutes(raw, { id, grants });
+    },
+    commit() {
+      check();
+      if (!f || (sameGrants(f.grants, grants) && f.stateDir === stateDir)) return;
+      revokeShare(id);
+      f.stateDir = stateDir;
+      f.grants = grants;
+      startMcp(f);
+      return () => reconnectMcp(f).catch(() => undefined);
+    },
+  };
 }
 interface Route {
   grants?: readonly DesktopGrant[];
@@ -545,7 +556,10 @@ export function finishRouteSave(raw: string, saved: boolean) {
     else close(f);
   }
 }
-export function withRoutes(raw: string, change?: { id: string; grants: readonly DesktopGrant[] }) {
+export function withRoutes(
+  raw: string,
+  change?: { id: string; grants?: readonly DesktopGrant[]; github?: boolean },
+) {
   const catalog: Catalog = JSON.parse(raw);
   const routes: Route[] = [];
   let changed = false;
@@ -553,20 +567,20 @@ export function withRoutes(raw: string, change?: { id: string; grants: readonly 
     if (hasProfile(catalog, route.port) && !forwards.has(route.id)) {
       if (change?.id === route.id) {
         changed = true;
-        routes.push({ ...route, grants: change.grants });
+        routes.push({ ...route, ...change });
       } else routes.push(route);
     } else unavailable.delete(route.id);
   }
   for (const f of forwards.values()) {
     const { id, port, remotePort, github } = f;
     if (hasProfile(catalog, port)) {
-      const grants = change?.id === id ? change.grants : f.grants;
+      const grants = change?.id === id ? (change.grants ?? f.grants) : f.grants;
       if (change?.id === id) changed = true;
       routes.push({
         id,
         port,
         remotePort,
-        github,
+        github: change?.id === id ? (change.github ?? github) : github,
         pilot: f.pilot,
         ...(f.sandbox ? { sandbox: f.sandbox } : {}),
         apps: f.preferred,
@@ -723,37 +737,56 @@ export function hostRoutes() {
     }),
   );
 }
-export async function setHostGithub(id: string, enabled: boolean) {
+export async function prepareHostGithub(id: string, enabled: boolean) {
+  const check = beginChange(id, githubChanges);
   const f = forwards.get(id);
-  const offline = unavailable.get(id);
-  if (!enabled && !f && offline && !offline.sandbox) {
-    offline.github = false;
-    return;
-  }
-  if (!f?.saved || f.sandbox) throw new Error("Devcontainer unavailable.");
+  const route = currentRoute(id);
+  if (!route || route.sandbox || (enabled && !f)) throw new Error("Devcontainer unavailable.");
   if (!enabled) {
-    f.github = false;
-    f.stopGithub?.();
-    f.stopGithub = undefined;
-    return;
+    route.github = false;
+    f?.stopGithub?.();
+    if (f) f.stopGithub = undefined;
   }
-  if (f.checking) await f.checking.catch(() => undefined);
-  const row = (await inspections()).find((r) => r.id === id);
+  const row = enabled ? (await inspections()).find((r) => r.id === id) : undefined;
   const target = row && parseContainer(row);
-  if (!target?.running || forwards.get(id) !== f) throw new Error("Devcontainer unavailable.");
-  f.github = true;
-  try {
-    await setupGithub(f, target);
-  } catch (error) {
-    f.github = false;
-    throw error;
-  }
+  check();
+  if (enabled && !target?.running) throw new Error("Devcontainer unavailable.");
+  return {
+    catalog(raw: string) {
+      check();
+      return withRoutes(raw, { id, github: enabled });
+    },
+    commit() {
+      check();
+      if (!enabled || !f || !target) return;
+      f.github = true;
+      return async () => {
+        if (f.checking) await f.checking.catch(() => undefined);
+        check();
+        if (f.stopGithub) return;
+        try {
+          await setupGithub(f, target);
+        } catch {
+          retryGithub(f, target);
+          throw new Error("GitHub access saved. Check your host CLI sign-in. T3 will retry.");
+        }
+      };
+    },
+  };
 }
 export async function attach(id: string, archiveVersion: string, github = false) {
+  const initial = currentRoute(id);
+  const revision = initial && githubChanges.get(initial);
+  const checkAccess = () => {
+    if (initial && githubChanges.get(initial) !== revision)
+      throw new Error("GitHub access changed. Refresh and try again.");
+  };
   const target = (await discover()).find((c) => c.id === id);
   if (!target) throw new Error("Devcontainer no longer available. Refresh the list.");
   await Runtime.guestArchive();
   if (!target.running) await docker(["start", id]);
+  checkAccess();
+  if (currentRoute(id) !== initial) throw new Error("Environment changed. Refresh and try again.");
   if (target.sandbox) github = false;
   const forward = await listen(
     {
@@ -762,11 +795,13 @@ export async function attach(id: string, archiveVersion: string, github = false)
       ...(target.sandbox ? { sandbox: target.sandbox } : {}),
       remotePort: 0,
       port: 0,
-      github,
+      github: false,
     },
     archiveVersion,
   );
   if (forward.checking) await forward.checking.catch(() => undefined);
+  checkAccess();
+  if (forwards.get(id) !== forward) throw new Error("Devcontainer unavailable.");
   // An explicit attach also repairs a backend that exited inside a running container.
   forward.pilot = true;
   forward.started = "";

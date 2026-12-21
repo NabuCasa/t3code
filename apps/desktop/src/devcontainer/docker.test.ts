@@ -8,12 +8,10 @@ import {
   attach,
   finishRouteSave,
   hostRoutes,
-  reduceHostMcp,
+  prepareHostMcp,
   restoreRoutes,
   closeAll,
-  catalogWithMcp,
-  setHostMcp,
-  setHostGithub,
+  prepareHostGithub,
   eligibleGrants,
   configuredPorts,
   parseContainer,
@@ -50,6 +48,8 @@ describe("devcontainer discovery", () => {
         return new childProcess.ChildProcess();
       });
     NodeModule.syncBuiltinESMExports();
+    using _boxes = vi.spyOn(Runtime, "sandboxes").mockResolvedValue([]);
+    using _archive = vi.spyOn(Runtime, "guestArchive").mockResolvedValue("archive");
     using launch = vi.spyOn(Runtime, "execute").mockResolvedValue('{"remotePort":3773}');
     const pending = Promise.withResolvers<() => void>();
     using share = vi
@@ -65,9 +65,17 @@ describe("devcontainer discovery", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(launch).toHaveBeenCalledTimes(2);
       expect(share).toHaveBeenCalledTimes(2);
-      await setHostGithub(row.id, false);
+      const attaching = attach(row.id, "0.1.17", true);
+      await vi.advanceTimersByTimeAsync(0);
+      const enabling = await prepareHostGithub(row.id, true);
+      const disable = await prepareHostGithub(row.id, false);
+      expect(JSON.parse(disable.catalog(saved)).devcontainers[0].github).toBe(false);
+      disable.commit();
+      expect(() => enabling.commit()).toThrow("Host access changed");
       const stop = vi.fn();
       pending.resolve(stop);
+      await expect(attaching).rejects.toThrow("GitHub access changed");
+      expect(share).toHaveBeenCalledTimes(2);
       await vi.advanceTimersByTimeAsync(0);
       expect(stop).toHaveBeenCalledTimes(1);
     } finally {
@@ -160,9 +168,9 @@ it("keeps offline approvals and port choices through catalog rewrites and persis
     });
     expect(hostRoutes()).toContainEqual({ id, host: profiles[0]!.httpBaseUrl });
     expect(
-      JSON.parse(await catalogWithMcp(saved, "/unused", id, [])).devcontainers[0].grants,
+      JSON.parse((await prepareHostMcp("/unused", id, [])).catalog(saved)).devcontainers[0].grants,
     ).toEqual([]);
-    reduceHostMcp(id, []);
+
     expect(JSON.parse(withRoutes(saved)).devcontainers[0].grants).toEqual([]);
     closeAll();
     const dockerId = "a".repeat(64);
@@ -171,22 +179,26 @@ it("keeps offline approvals and port choices through catalog rewrites and persis
       devcontainers: [{ id: dockerId, port, remotePort: 3773, github: true }],
     });
     await restoreRoutes(occupied, "0.1.17", "/unused");
-    await setHostGithub(dockerId, false);
+    await prepareHostGithub(dockerId, false);
     expect(JSON.parse(withRoutes(occupied)).devcontainers[0].github).toBe(false);
     closeAll();
     await new Promise<void>((resolve) => listener.close(() => resolve()));
     await restoreRoutes(saved, "0.1.17", "/unused");
     const rewritten = withRoutes(JSON.stringify({ profiles, devcontainers: [{ id, grants: [] }] }));
     expect(JSON.parse(rewritten).devcontainers[0]).toMatchObject({ id, grants, apps });
-    await expect(
-      catalogWithMcp(rewritten, "/unused", id, [{ name: "logs", pin: "moved" }]),
-    ).rejects.toThrow();
+
     using revoke = vi.spyOn(Runtime, "revoke");
-    reduceHostMcp(id, [{ name: "new", pin: "not-saved" }]);
+    await expect(prepareHostMcp("/unused", id, [{ name: "logs", pin: "moved" }])).rejects.toThrow();
+    const validation = Promise.withResolvers<typeof grants>();
+    _servers.mockReturnValueOnce(validation.promise);
+    const stale = prepareHostMcp("/unused", id, grants);
+    const revokeAll = await prepareHostMcp("/unused", id, []);
+    validation.resolve(grants);
+    await expect(stale).rejects.toThrow("Host access changed");
     expect(revoke).toHaveBeenCalledWith(id);
     expect(JSON.parse(withRoutes(saved)).devcontainers[0].grants).toBeUndefined();
-    const revoked = await catalogWithMcp(rewritten, "/unused", id, []);
-    await setHostMcp("/unused", id, []);
+    const revoked = revokeAll.catalog(rewritten);
+    revokeAll.commit();
     expect(JSON.parse(revoked).devcontainers[0].grants).toBeUndefined();
     closeAll();
     await restoreRoutes(revoked, "0.1.17", "/unused");

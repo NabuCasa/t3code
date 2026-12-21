@@ -60,29 +60,39 @@ export const listHostMcp = DesktopIpc.makeIpcMethod({
     return yield* Effect.tryPromise({ try: () => available(env.stateDir), catch: failure });
   }),
 });
+// Only the read/modify/write needs the catalog lock. Both preparation and
+// activation can wait on Docker, the host keyring, or a guest handshake.
+const saveAccess = Effect.fn("desktop.hostAccess.save")(function* (
+  prepare: () => Promise<{
+    catalog: (raw: string) => string;
+    commit: () => (() => Promise<void>) | undefined;
+  }>,
+) {
+  const store = yield* DesktopConnectionCatalogStore;
+  const change = yield* Effect.tryPromise({ try: prepare, catch: failure });
+  const start = yield* serializeCatalog(
+    Effect.gen(function* () {
+      const raw = yield* store.get;
+      if (Option.isNone(raw))
+        return yield* new DevcontainerError({ message: "No saved environment." });
+      const updated = yield* Effect.try({ try: () => change.catalog(raw.value), catch: failure });
+      if (!(yield* store.set(updated)))
+        return yield* new DevcontainerError({ message: "Could not save host access." });
+      // Publish the saved permissions before another writer snapshots the routes.
+      return yield* Effect.try({ try: change.commit, catch: failure });
+    }),
+  ).pipe(Effect.mapError(failure));
+  if (start) yield* Effect.tryPromise({ try: start, catch: failure });
+  return true;
+});
 export const shareHostMcp = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.SHARE_HOST_MCP,
   payload: Schema.Struct({ id: Schema.String, grants: Schema.Array(DesktopGrantSchema) }),
   result: Schema.Boolean,
   handler: Effect.fn("desktop.mcp.share")(function* ({ id, grants }) {
     const env = yield* DesktopEnvironment;
-    const store = yield* DesktopConnectionCatalogStore;
-    Docker.reduceHostMcp(id, grants);
-    const raw = yield* store.get.pipe(Effect.mapError(failure));
-    if (Option.isNone(raw))
-      return yield* new DevcontainerError({ message: "No saved environment." });
-    const updated = yield* Effect.tryPromise({
-      try: () => Docker.catalogWithMcp(raw.value, env.stateDir, id, grants),
-      catch: failure,
-    });
-    if (!(yield* store.set(updated).pipe(Effect.mapError(failure))))
-      return yield* new DevcontainerError({ message: "Could not save MCP access." });
-    yield* Effect.tryPromise({
-      try: () => Docker.setHostMcp(env.stateDir, id, grants),
-      catch: failure,
-    });
-    return true;
-  }, serializeCatalog),
+    return yield* saveAccess(() => Docker.prepareHostMcp(env.stateDir, id, grants));
+  }),
 });
 export const listHostRoutes = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.LIST_HOST_ROUTES,
@@ -100,19 +110,5 @@ export const setHostGithub = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.SET_HOST_GITHUB,
   payload: Schema.Struct({ id: Schema.String, enabled: Schema.Boolean }),
   result: Schema.Boolean,
-  handler: Effect.fn("desktop.github.share")(function* ({ id, enabled }) {
-    const store = yield* DesktopConnectionCatalogStore;
-    const update = (value: boolean) =>
-      Effect.tryPromise({ try: () => Docker.setHostGithub(id, value), catch: failure });
-    yield* update(enabled);
-    return yield* Effect.gen(function* () {
-      const raw = yield* store.get;
-      if (Option.isNone(raw) || !(yield* store.set(Docker.withRoutes(raw.value))))
-        return yield* new DevcontainerError({ message: "Could not save GitHub access." });
-      return true;
-    }).pipe(
-      Effect.tapError(() => (enabled ? update(false).pipe(Effect.ignore) : Effect.void)),
-      Effect.mapError(failure),
-    );
-  }, serializeCatalog),
+  handler: ({ id, enabled }) => saveAccess(() => Docker.prepareHostGithub(id, enabled)),
 });
