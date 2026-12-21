@@ -132,6 +132,7 @@ import * as AgentMcpServers from "./mcp/AgentMcpServers.ts";
 import * as McpServerIcons from "./mcp/McpServerIcons.ts";
 import * as McpSignInNotices from "./mcp/McpSignInNotices.ts";
 import * as McpGatewayHttp from "./mcp/McpGatewayHttp.ts";
+import * as HostOrchestration from "./mcp/HostOrchestration.ts";
 import * as SharedMcpHost from "./mcp/SharedMcpHost.ts";
 import * as PreviewAutomationBroker from "./mcp/PreviewAutomationBroker.ts";
 import * as DeviceService from "./device/DeviceService.ts";
@@ -1024,6 +1025,11 @@ const layerMakeRoutes = Layer.mergeAll(
     SpeechSynthesisStreams.speechSynthesisAudioRouteLayer,
   ),
   Layer.merge(McpGatewayHttp.layer, SharedMcpHost.sharedLayer).pipe(
+    Layer.provide(
+      HostOrchestration.layer.pipe(
+        Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
+      ),
+    ),
     Layer.provide(
       Layer.mergeAll(
         ProjectionStoreV2.layer,

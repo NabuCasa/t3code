@@ -1,4 +1,7 @@
 {
+  "d6de1f8c9d6c86b7": "Dela värdens orkestrering",
+  "0c1b2d3a841c3d5c": "Alla processer i gästen kan läsa projekt och trådar, skicka meddelanden och starta trådar på den här datorn och dess länkade maskiner. Nya trådar använder läget approval-required. Starta en ny gästsession för att använda host-t3-code.",
+  "d51c843805a66c1a": "Återkalla värdens MCP och orkestrering",
   "6338cff2ddd63e36": "Sparad · Inte ansluten",
   "a72862a91c6f63e6": "Valen sparas för den här miljön. Alla processer i den kan använda de valda MCP-verktygen, även för skrivning.",
   "d60c6301873ae269": "Värdåtkomst",

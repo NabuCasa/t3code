@@ -42,12 +42,42 @@ export function McpChoices({
   disabled: boolean;
   change: (next: readonly DesktopGrant[]) => void;
 }) {
+  const orchestration = grants?.find((g) => g.name === "t3-code");
+  const servers = grants?.filter((g) => g.name !== "t3-code");
+  const choice = (grant: DesktopGrant) => (
+    <label key={grant.pin} className="mt-1 flex items-center gap-2 text-xs">
+      <Checkbox
+        checked={selected.some((g) => g.pin === grant.pin)}
+        disabled={disabled}
+        onCheckedChange={(checked) =>
+          change(
+            checked
+              ? [...selected.filter((g) => g.name !== grant.name), grant]
+              : selected.filter((g) => g.pin !== grant.pin),
+          )
+        }
+      />
+      {grant.name === "t3-code" ? <T>Share host orchestration</T> : <span>host-{grant.name}</span>}
+    </label>
+  );
   return (
     <>
+      {orchestration ? (
+        <div className="mb-3 space-y-1">
+          {choice(orchestration)}
+          <p className="text-xs text-muted-foreground">
+            <T>
+              Any process in this guest can read projects and threads, send messages and launch
+              threads on this desktop and its linked machines. New threads use approval-required
+              mode. Start a new guest session to use host-t3-code.
+            </T>
+          </p>
+        </div>
+      ) : null}
       <p className="text-xs text-muted-foreground">
         {grants === null ? (
           <T>Host MCP unavailable</T>
-        ) : grants.length ? (
+        ) : servers?.length ? (
           <T>
             Selections are saved for this environment. All processes in it can use selected MCP
             tools, including writes.
@@ -58,22 +88,7 @@ export function McpChoices({
           </T>
         )}
       </p>
-      {grants?.map((grant) => (
-        <label key={grant.pin} className="mt-1 flex items-center gap-2 text-xs">
-          <Checkbox
-            checked={selected.some((g) => g.pin === grant.pin)}
-            disabled={disabled}
-            onCheckedChange={(checked) =>
-              change(
-                checked
-                  ? [...selected.filter((g) => g.name !== grant.name), grant]
-                  : selected.filter((g) => g.pin !== grant.pin),
-              )
-            }
-          />
-          <span>host-{grant.name}</span>
-        </label>
-      ))}
+      {servers?.map(choice)}
     </>
   );
 }
@@ -119,9 +134,8 @@ export function HostAccess({ runtimeId }: { runtimeId: string }) {
       if (!(await action())) setError(gt`Host access unavailable`);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      reload((r) => r + 1);
     }
+    reload((r) => r + 1);
   }
   const share = (next: readonly DesktopGrant[]) =>
     void update(() => window.desktopBridge?.shareHostMcp?.(runtimeId, next));
@@ -179,9 +193,14 @@ export function HostAccess({ runtimeId }: { runtimeId: string }) {
       ) : (
         <p>{busy ? <T>Waiting for the environment…</T> : gt`Host access unavailable`}</p>
       )}
-      {runtime?.shared?.length || (!runtime && !busy) ? (
-        <Button size="sm" variant="outline" disabled={busy} onClick={() => share([])}>
-          <T>Revoke host MCP</T>
+      {runtime?.shared?.some((g) => g.name !== "t3-code") || (!runtime && !busy) ? (
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={busy}
+          onClick={() => share(runtime?.shared?.filter((g) => g.name === "t3-code") ?? [])}
+        >
+          {runtime ? <T>Revoke host MCP</T> : <T>Revoke host MCP and orchestration</T>}
         </Button>
       ) : null}
       {(runtime ? !runtime.sandbox : savedGithub) && window.desktopBridge?.setHostGithub ? (

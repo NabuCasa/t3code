@@ -846,8 +846,39 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
       headers: [{ name: "X-Key", value: "${HOST_KEY}", sensitive: false }],
     });
     assert.deepStrictEqual(yield* Effect.promise(referenced.list), []);
-    const [host, settings] = yield* hostFor(logs.transport);
-    const grants = yield* Effect.promise(host.list);
+    const dispose = vi.fn(async () => {});
+    const handler = vi.fn(async (request: Request) => new Response(new URL(request.url).pathname));
+    const [host, settings] = yield* hostFor(logs.transport).pipe(
+      Effect.provideService(SharedMcpHost.HostOrchestration, {
+        pin: "orchestration-v1:desktop",
+        open: () => ({ handler, dispose }),
+      }),
+    );
+    const choices = yield* Effect.promise(host.list);
+    const control = choices.find((g) => g.name === "t3-code")!;
+    assert.isDefined(control);
+    const invoke = (channel: Shared.Channel) =>
+      Effect.promise(() => channel.handle(new Request("http://localhost/mcp/up/t3-code")));
+    const ordinary = yield* Effect.promise(() =>
+      host.open(choices.filter((g) => g.name !== control.name)),
+    );
+    assert.strictEqual((yield* invoke(ordinary)).status, 403);
+    yield* Effect.promise(ordinary.dispose);
+    const stalePin = yield* Effect.promise(() =>
+      host.open([{ ...control, pin: "other" }]).then(
+        () => true,
+        () => false,
+      ),
+    );
+    assert.isFalse(stalePin);
+    const approved = yield* Effect.promise(() => host.open([control]));
+    const response = yield* invoke(approved);
+    assert.strictEqual(yield* Effect.promise(() => response.text()), "/mcp");
+    yield* Effect.promise(approved.dispose);
+    assert.strictEqual((yield* invoke(approved)).status, 403);
+    assert.strictEqual(handler.mock.calls.length, 1);
+    assert.strictEqual(dispose.mock.calls.length, 1);
+    const grants = choices.filter((g) => g.name !== control.name);
     const stale = yield* Effect.promise(() =>
       host.open([{ name: "logs", pin: "old-address" }]).then(
         () => true,
@@ -921,7 +952,12 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
     );
     assert.strictEqual(ack, "ready\n");
     yield* Effect.promise(() => connected.promise);
-    assert.deepStrictEqual(Shared.sharedNames(), ["logs", "ready"]);
+    assert.deepStrictEqual(Shared.sharedNames(), ["t3-code", "logs", "ready"]);
+    const advertised = Shared.withSharedServers(agentTools([], []), {
+      endpoint: "http://localhost/mcp",
+      authorizationHeader: "Bearer session-a",
+    });
+    assert.isTrue(advertised.servers.some((server) => server.name === "host-t3-code"));
     const guest = yield* handlerFor(services, { enabled: false, servers: [] });
     const unauthorized = yield* call(guest.handler, "/mcp/up/~logs", {
       bearer: "invalid",
@@ -941,6 +977,8 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
       });
     yield* attach(threadA, "credential-a");
     yield* attach(threadB, "credential-b");
+    const forwarded = yield* call(guest.handler, "/mcp/up/~t3-code", { bearer: "session-a" });
+    assert.strictEqual(yield* Effect.promise(() => forwarded.text()), "/mcp");
     const denied = yield* call(guest.handler, "/mcp/up/~other", {
       bearer: "session-a",
       body: rpc("initialize"),

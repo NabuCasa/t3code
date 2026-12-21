@@ -1,4 +1,7 @@
 {
+  "d6de1f8c9d6c86b7": "Host-Orchestrierung freigeben",
+  "0c1b2d3a841c3d5c": "Jeder Prozess im Gast kann Projekte und Threads lesen, Nachrichten senden und Threads auf diesem Desktop und seinen verknüpften Rechnern starten. Neue Threads verwenden den Modus approval-required. Starte eine neue Gastsitzung, um host-t3-code zu verwenden.",
+  "d51c843805a66c1a": "Host-MCP und Orchestrierung widerrufen",
   "6338cff2ddd63e36": "Gespeichert · Nicht verbunden",
   "a72862a91c6f63e6": "Die Auswahl wird für diese Umgebung gespeichert. Alle Prozesse darin können die ausgewählten MCP-Werkzeuge auch zum Schreiben nutzen.",
   "d60c6301873ae269": "Hostzugriff",

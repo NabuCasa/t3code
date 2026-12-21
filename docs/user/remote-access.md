@@ -73,6 +73,14 @@ Check the folder, user and container ID. Choose **Attach** or **Start and attach
 - **GitHub**. To opt in, check **Share host GitHub CLI access** before attaching. Install `gh` in the container and sign in to GitHub CLI on the host. T3’s server puts a wrapper on its PATH that requests the active github.com token on demand. If the desktop inherits a different `GH_TOKEN` or `GITHUB_TOKEN` from the host, sharing fails until you remove the override or match the saved CLI login’s token. Explicit guest tokens and named CLI accounts take precedence. Any process in the trusted container with access to the socket can read and retain that token. Only grant access to trusted containers. The encrypted desktop catalog remembers the full Docker ID. Open **Host access** on the environment node and uncheck the box to stop sharing. Revoke any retained token separately. Recreated containers require fresh approval.
 - **Recovery**. Desktop restores saved forwards and restarts the backend when it reconnects after a container restart. A stopped container stays stopped until you start it. Removing the environment closes its listeners and leaves the container and its files intact. Revoke sessions under **Settings → Sharing & access**.
 
+## Use desktop orchestration from a guest
+
+In the pilot desktop, open **Settings → Environments**, select the guest, then check **Host access → Share host orchestration**. You can also select it when attaching. The choice is off by default and saved for that runtime and desktop environment. It works independently of GitHub sharing and the Labs MCP gateway.
+
+Start a new agent session on the native guest server. Ask it to use **host-t3-code** to list the desktop’s linked environments, then use the desired environment ID to list projects or launch a thread. The guest’s own T3 tools still target the guest. Each desktop profile has its own links. Link the destination to the pilot first if it only appears in another desktop profile.
+
+Only enable this on trusted guests. Any process there can use the connection to list and read projects and threads, list providers, wait for replies, send messages and launch threads. Calls are capped at `approval-required` and subject to the destination’s permissions. Unchecking the box disconnects access. Work already started can continue.
+
 ## Share desktop MCP access with a guest
 
 The Linux pilot supports existing devcontainers and running local Docker Sandboxes with static MCP configuration. For a new sandbox, use `sbx create --static-mcp none` with your usual agent and workspace options. Start it before opening the list. The desktop skips stopped sandboxes and ones configured for dynamic MCP discovery.

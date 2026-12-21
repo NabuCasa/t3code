@@ -248,12 +248,13 @@ describe("AddEnvironmentDialog", () => {
       shareHostMcp: update,
     });
     await using _screen = await render(<HostAccess runtimeId="stopped" />);
-    await userEvent.click(page.getByRole("button", { name: "Revoke host MCP" }));
+    await userEvent.click(page.getByRole("button", { name: "Revoke host MCP and orchestration" }));
     expect(update).toHaveBeenCalledWith("stopped", []);
   });
 
   it("shares only a selected host server and allows revoking it without reattaching", async () => {
     const grant = { name: "logs", pin: "pinned" };
+    const control = { name: "t3-code", pin: "orchestration-v1:desktop" };
     let shared: readonly (typeof grant)[] = [];
     const update = vi.fn(async (_id: string, next: readonly (typeof grant)[]) => {
       shared = next;
@@ -273,7 +274,7 @@ describe("AddEnvironmentDialog", () => {
         },
       ],
       attachDevcontainer: attach,
-      listHostMcp: async () => [grant],
+      listHostMcp: async () => [control, grant],
       shareHostMcp: update,
     });
     await using _screen = await render(<HostAccess runtimeId="box" />);
@@ -283,8 +284,19 @@ describe("AddEnvironmentDialog", () => {
     await userEvent.keyboard(" ");
     await expect.element(option).toBeChecked();
     expect(update).toHaveBeenCalledWith("box", [grant]);
+    const orchestration = page.getByRole("checkbox", { name: "Share host orchestration" });
+    await expect.element(orchestration).not.toBeChecked();
+    (orchestration.element() as HTMLElement).focus();
+    await userEvent.keyboard(" ");
+    await expect.element(orchestration).toBeChecked();
+    expect(update).toHaveBeenLastCalledWith("box", [grant, control]);
     await userEvent.click(page.getByRole("button", { name: "Revoke host MCP" }));
     await expect.element(option).not.toBeChecked();
+    expect(update).toHaveBeenLastCalledWith("box", [control]);
+    await expect.element(orchestration).toBeChecked();
+    (orchestration.element() as HTMLElement).focus();
+    await userEvent.keyboard(" ");
+    await expect.element(orchestration).not.toBeChecked();
     expect(update).toHaveBeenLastCalledWith("box", []);
     expect(attach).not.toHaveBeenCalled();
   });

@@ -1,4 +1,7 @@
 {
+  "d6de1f8c9d6c86b7": "Partager l’orchestration de l’hôte",
+  "0c1b2d3a841c3d5c": "Tout processus de l’invité peut lire les projets et les fils, envoyer des messages et lancer des fils sur ce bureau et les machines liées. Les nouveaux fils utilisent le mode approval-required. Lancez une nouvelle session invitée pour utiliser host-t3-code.",
+  "d51c843805a66c1a": "Révoquer le MCP et l’orchestration de l’hôte",
   "6338cff2ddd63e36": "Enregistré · Non connecté",
   "a72862a91c6f63e6": "Les choix sont enregistrés pour cet environnement. Tous ses processus peuvent utiliser les outils MCP sélectionnés, y compris en écriture.",
   "d60c6301873ae269": "Accès à l’hôte",

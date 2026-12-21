@@ -51,34 +51,36 @@ export function useDevcontainerPicker({
     }
   };
 
-  const openFolder = async () => {
+  const chooseFolder = async (session: number) => {
     if (!desktopBridge?.openDevcontainerFolder) return;
+    const folder = await desktopBridge.pickFolder();
+    if (!folder || session !== savedBackendSessionRef.current) return;
+    const matches = containers?.filter((c) => c.folder === folder);
+    if (matches?.length === 1) {
+      setContainers(matches);
+      return;
+    }
+    if (
+      !(await requestConfirmDialog(
+        gt`Open ${{ folder }} as a devcontainer? If none exists, the Dev Container CLI will run this repository’s setup commands, including host commands. Only continue if you trust this repository.`,
+      ))
+    )
+      return;
+    if (session !== savedBackendSessionRef.current) return;
+    const target = await desktopBridge.openDevcontainerFolder(folder);
+    if (session === savedBackendSessionRef.current) setContainers([target]);
+  };
+  const openFolder = async () => {
     const session = savedBackendSessionRef.current;
     setOpeningFolder(true);
     onErrorChange(null);
     try {
-      const folder = await desktopBridge.pickFolder();
-      if (!folder || session !== savedBackendSessionRef.current) return;
-      const matches = containers?.filter((c) => c.folder === folder);
-      if (matches?.length === 1) {
-        setContainers(matches);
-        return;
-      }
-      if (
-        !(await requestConfirmDialog(
-          gt`Open ${{ folder }} as a devcontainer? If none exists, the Dev Container CLI will run this repository’s setup commands, including host commands. Only continue if you trust this repository.`,
-        ))
-      )
-        return;
-      if (session !== savedBackendSessionRef.current) return;
-      const target = await desktopBridge.openDevcontainerFolder(folder);
-      if (session === savedBackendSessionRef.current) setContainers([target]);
+      await chooseFolder(session);
     } catch (cause) {
       if (session === savedBackendSessionRef.current)
         onErrorChange(thrownErrorMessage(cause, m) ?? gt`Could not open devcontainer.`);
-    } finally {
-      if (session === savedBackendSessionRef.current) setOpeningFolder(false);
     }
+    if (session === savedBackendSessionRef.current) setOpeningFolder(false);
   };
 
   const renderContainers = () => (

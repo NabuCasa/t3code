@@ -1,4 +1,7 @@
 {
+  "d6de1f8c9d6c86b7": "Compartilhar a orquestração do host",
+  "0c1b2d3a841c3d5c": "Qualquer processo no convidado pode ler projetos e conversas, enviar mensagens e iniciar conversas neste computador e nas máquinas vinculadas. Novas conversas usam o modo approval-required. Inicie uma nova sessão no convidado para usar host-t3-code.",
+  "d51c843805a66c1a": "Revogar o MCP e a orquestração do host",
   "6338cff2ddd63e36": "Salvo · Desconectado",
   "a72862a91c6f63e6": "As escolhas são salvas para este ambiente. Todos os processos nele podem usar as ferramentas MCP selecionadas, inclusive para gravação.",
   "d60c6301873ae269": "Acesso ao host",

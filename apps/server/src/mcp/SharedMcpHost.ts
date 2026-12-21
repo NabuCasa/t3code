@@ -6,6 +6,8 @@ import { ServerConfig } from "../config.ts";
 import * as NodeCrypto from "node:crypto";
 import * as NodeProcess from "node:process";
 import { ThreadId, ProviderInstanceId } from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { FetchHttpClient, HttpRouter } from "effect/http";
@@ -14,6 +16,17 @@ import * as McpClientOAuth from "./McpClientOAuth.ts";
 import * as McpGateway from "./McpGateway.ts";
 import { makeHandler, sharedResolver } from "./McpGatewayHttp.ts";
 
+export class HostOrchestration extends Context.Service<
+  HostOrchestration,
+  {
+    readonly pin: string;
+    readonly open: (id: string) => {
+      handler: (request: Request) => Promise<Response>;
+      dispose: () => Promise<void>;
+    };
+  }
+>()("t3/mcp/SharedMcpHost/HostOrchestration") {}
+
 // Each desktop-approved pipe owns its own synthetic bindings. They are never
 // registered as T3 credentials and cannot authenticate to any public route.
 const guestEnabled = NodeProcess.env.T3CODE_MCP_GUEST === "1";
@@ -21,6 +34,7 @@ const guestEnabled = NodeProcess.env.T3CODE_MCP_GUEST === "1";
 const runChannel = Effect.runPromise;
 /* oxlint-disable effecttsgo/run-effect-inside-effect -- HTTP/2 callbacks are invoked by Node after layer startup, with independent lifetimes. */
 export const makeSharedHost = Effect.gen(function* () {
+  const orchestration = Option.getOrUndefined(yield* Effect.serviceOption(HostOrchestration));
   const handler = yield* makeHandler;
   const gateway = yield* McpGateway.McpGateway;
   const settings = yield* ServerSettings.ServerSettingsService;
@@ -32,6 +46,7 @@ export const makeSharedHost = Effect.gen(function* () {
     for (const server of resolveAgentTools(config, null).servers) {
       if (
         (target !== undefined && server.name !== target) ||
+        server.name === "t3-code" ||
         server.name.length > 43 ||
         server.transport.type !== "http" ||
         server.transport.url.includes("${") ||
@@ -53,11 +68,21 @@ export const makeSharedHost = Effect.gen(function* () {
     return result;
   });
   return {
-    list: async () => (await runChannel(eligible())).map((s) => s.grant),
+    list: async () => [
+      ...(orchestration ? [{ name: "t3-code", pin: orchestration.pin }] : []),
+      ...(await runChannel(eligible())).map((s) => s.grant),
+    ],
     open: async (grants: Shared.Grant[]) => {
-      const selected = await runChannel(eligible(grants));
-      if (!selected.length || selected.length !== grants.length)
+      const control =
+        orchestration && grants.some((g) => g.name === "t3-code" && g.pin === orchestration.pin)
+          ? orchestration
+          : undefined;
+      const selected = grants.some((g) => g.name !== "t3-code")
+        ? await runChannel(eligible(grants))
+        : [];
+      if (!grants.length || selected.length + Number(!!control) !== grants.length)
         throw new Error("Approval expired");
+      const router = control?.open(NodeCrypto.randomUUID());
       // Mark each binding busy through response consumption, including SSE.
       type Binding = { scope: Promise<McpGateway.GatewayScope>; users: number };
       const sessions = new Map<string, Binding>();
@@ -141,12 +166,19 @@ export const makeSharedHost = Effect.gen(function* () {
         },
       );
       return {
-        names: selected.map((s) => s.grant.name),
-        handle: web.handler,
+        names: grants.map((g) => g.name),
+        handle: (request: Request) => {
+          if (closed) return Promise.resolve(new Response(null, { status: 403 }));
+          if (new URL(request.url).pathname === "/mcp/up/t3-code") {
+            if (!router) return Promise.resolve(new Response(null, { status: 403 }));
+            return router.handler(new Request("http://localhost/mcp", request));
+          }
+          return web.handler(request);
+        },
         dispose: async () => {
           closed = true;
           await Promise.allSettled([...sessions.values()].map(forget));
-          await web.dispose();
+          await Promise.all([web.dispose(), router?.dispose()]);
         },
       };
     },

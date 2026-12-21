@@ -1,4 +1,7 @@
 {
+  "d6de1f8c9d6c86b7": "Compartir la orquestación del host",
+  "0c1b2d3a841c3d5c": "Cualquier proceso del invitado puede leer proyectos e hilos, enviar mensajes e iniciar hilos en este escritorio y sus equipos vinculados. Los hilos nuevos usan el modo approval-required. Inicia una sesión nueva en el invitado para usar host-t3-code.",
+  "d51c843805a66c1a": "Revocar el MCP y la orquestación del host",
   "6338cff2ddd63e36": "Guardado · Sin conexión",
   "a72862a91c6f63e6": "Las selecciones se guardan para este entorno. Todos sus procesos pueden usar las herramientas MCP seleccionadas, incluso para escribir.",
   "d60c6301873ae269": "Acceso al anfitrión",

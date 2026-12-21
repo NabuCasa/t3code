@@ -32,7 +32,9 @@ export function sharedNames() {
   return guest?.names ?? [];
 }
 
-const decodeNames = Schema.decodeUnknownSync(Schema.Array(McpServerName));
+const decodeNames = Schema.decodeUnknownSync(
+  Schema.Array(Schema.Union([McpServerName, Schema.Literal("t3-code")])),
+);
 export const forwardShared = Effect.fn("SharedMcp.forward")(function* (
   name: string,
   provider: string,

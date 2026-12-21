@@ -1,4 +1,7 @@
 {
+  "d6de1f8c9d6c86b7": "Share host orchestration",
+  "0c1b2d3a841c3d5c": "Any process in this guest can read projects and threads, send messages and launch threads on this desktop and its linked machines. New threads use approval-required mode. Start a new guest session to use host-t3-code.",
+  "d51c843805a66c1a": "Revoke host MCP and orchestration",
   "6338cff2ddd63e36": "Saved · Not connected",
   "a72862a91c6f63e6": "Selections are saved for this environment. All processes in it can use selected MCP tools, including writes.",
   "d60c6301873ae269": "Host access",

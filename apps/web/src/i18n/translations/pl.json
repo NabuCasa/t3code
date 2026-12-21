@@ -1,4 +1,7 @@
 {
+  "d6de1f8c9d6c86b7": "Udostępnij orkiestrację hosta",
+  "0c1b2d3a841c3d5c": "Każdy proces gościa może czytać projekty i wątki, wysyłać wiadomości oraz uruchamiać wątki na tym komputerze i połączonych maszynach. Nowe wątki używają trybu approval-required. Aby użyć host-t3-code, rozpocznij nową sesję gościa.",
+  "d51c843805a66c1a": "Cofnij dostęp do MCP i orkiestracji hosta",
   "6338cff2ddd63e36": "Zapisano · Brak połączenia",
   "a72862a91c6f63e6": "Wybór jest zapisywany dla tego środowiska. Wszystkie jego procesy mogą używać wybranych narzędzi MCP, także do zapisu.",
   "d60c6301873ae269": "Dostęp do hosta",
