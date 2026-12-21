@@ -2,6 +2,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeProcess from "node:process";
 import * as NodeReadline from "node:readline";
+import { remoteHome } from "./runtime.ts";
 import * as NodeTimers from "node:timers";
 
 // Only T3's child processes pick up this wrapper. No changes to gh's config or the user's shell.
@@ -93,7 +94,7 @@ export async function shareGithub(id: string, user: string, onDisconnect: () => 
   await hostToken();
   const child = NodeChildProcess.spawn(
     "docker",
-    ["exec", "-i", "-u", user, id, "perl", "-e", broker],
+    ["exec", "-i", "-u", user, "-w", "/", id, "perl", "-e", remoteHome + broker],
     { stdio: ["pipe", "pipe", "ignore"] },
   );
   const lines = NodeReadline.createInterface({ input: child.stdout });

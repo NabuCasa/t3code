@@ -1,5 +1,7 @@
 import * as NodeProcess from "node:process";
 import * as NodeModule from "node:module";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Match the child process stderr stream used by the relay.
+import * as NodeStream from "node:stream";
 import * as NodeNet from "node:net";
 import * as Github from "./github.ts";
 import * as Runtime from "./runtime.ts";
@@ -18,6 +20,19 @@ import {
   withRoutes,
 } from "./docker.ts";
 
+it("waits for a complete relay line across reads and rejects truncated handshakes", async () => {
+  const stderr = new NodeStream.PassThrough();
+  const connected = Runtime.connected(stderr);
+  stderr.write("con");
+  stderr.write("nected");
+  stderr.end("\n");
+  await connected;
+  const truncated = new NodeStream.PassThrough();
+  const failed = Runtime.connected(truncated);
+  truncated.end("connected");
+  await expect(failed).rejects.toThrow();
+});
+
 describe("devcontainer discovery", () => {
   const row = {
     id: "a".repeat(64),
@@ -35,16 +50,27 @@ describe("devcontainer discovery", () => {
     if (!address || typeof address === "string") throw new Error("Expected TCP listener");
     const port = address.port;
     await new Promise<void>((resolve) => listener.close(() => resolve()));
+    const apps = [{ remotePort: 3000, port }];
     const saved = JSON.stringify({
       profiles: [{ httpBaseUrl: "http://127.0.0.1:" + port }],
-      devcontainers: [{ id: row.id, port, remotePort: 3773, github: true }],
+      devcontainers: [{ id: row.id, port, remotePort: 3773, github: true, apps }],
     });
     const childProcess = NodeProcess.getBuiltinModule("child_process");
     const docker = vi
       .spyOn(childProcess, "execFile")
       .mockImplementation((_cmd, args, _options, done) => {
         if (!done || !Array.isArray(args)) throw new Error("Unexpected Docker command");
-        done(null, args[0] === "ps" ? row.id : JSON.stringify({ ...row, state: "running" }), "");
+        done(
+          null,
+          args[0] === "ps"
+            ? row.id
+            : JSON.stringify({
+                ...row,
+                state: "running",
+                metadata: JSON.stringify([{ forwardPorts: [3000] }]),
+              }),
+          "",
+        );
         return new childProcess.ChildProcess();
       });
     NodeModule.syncBuiltinESMExports();
@@ -65,6 +91,7 @@ describe("devcontainer discovery", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(launch).toHaveBeenCalledTimes(2);
       expect(share).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(withRoutes(saved)).devcontainers[0].apps).toEqual(apps);
       const attaching = attach(row.id, "0.1.17", true);
       await vi.advanceTimersByTimeAsync(0);
       const enabling = await prepareHostGithub(row.id, true);
@@ -199,7 +226,7 @@ it("keeps offline approvals and port choices through catalog rewrites and persis
     for (const success of [false, true]) {
       const { host } = await attach(id, "0.1.17", false, "/unused");
       const catalog = withRoutes(JSON.stringify({ profiles: [{ httpBaseUrl: host }] }));
-      expect(JSON.parse(catalog).devcontainers[0].grants).toEqual(grants);
+      expect(JSON.parse(catalog).devcontainers[0]).toMatchObject({ grants, apps });
       expect(_servers).not.toHaveBeenCalled();
       finishRouteSave(catalog, success);
       expect(_servers).toHaveBeenCalledTimes(success ? 1 : 0);

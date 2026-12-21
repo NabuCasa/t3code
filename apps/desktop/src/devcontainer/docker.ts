@@ -450,7 +450,7 @@ async function listener(
     child.stderr.on("error", destroy);
     if (beforeConnect) {
       try {
-        await Runtime.connected(child);
+        await Runtime.connected(child.stderr);
         if (sandbox) await Runtime.verify(target);
       } catch (error) {
         const route = forwards.get(id);
@@ -558,9 +558,10 @@ async function forwardApps(f: Forward, row: Inspection, preferred: Route["apps"]
     messages.push(remote + " → 127.0.0.1:" + app.port);
   }
   f.preferred = [...desired.keys()].flatMap((remotePort) => {
+    // A temporary collision should not replace the saved local port on the next catalog write.
+    const saved = preferred?.find((a) => a.remotePort === remotePort && validPort(a.port));
     const current =
-      f.apps.find((a) => a.remotePort === remotePort) ??
-      preferred?.find((a) => a.remotePort === remotePort);
+      saved && !desired.get(remotePort) ? saved : f.apps.find((a) => a.remotePort === remotePort);
     return current ? [{ remotePort, port: current.port }] : [];
   });
   f.summary = messages.join(" · ");
@@ -703,6 +704,8 @@ async function recover(f: Forward, preferred?: Route["apps"]) {
     "exec",
     "-u",
     "65534:65534",
+    "-w",
+    "/",
     f.id,
     "perl",
     "-MIO::Socket::INET",
@@ -853,6 +856,7 @@ export async function attach(id: string, archiveVersion: string, github = false,
       id,
       pilot: true,
       ...(target.sandbox ? { sandbox: target.sandbox } : {}),
+      apps: unavailable.get(id)?.apps ?? [],
       remotePort: 0,
       port: 0,
       github: false,

@@ -70,9 +70,23 @@ export function execTarget(target: DesktopDevcontainer, cmd: string[]) {
       };
 }
 
+// Docker can retain the image user's HOME even with exec -u. Keep writable custom homes.
+export const remoteHome = String.raw`
+if (!$ENV{HOME} || !-d $ENV{HOME} || !-w $ENV{HOME} || !-x $ENV{HOME}) {
+  my $home = (getpwuid($>))[7];
+  die "No writable home for remote user\n" unless $home && -d $home && -w $home && -x $home;
+  $ENV{HOME} = $home;
+}
+`;
+
 export async function execute(target: DesktopDevcontainer, args: string[], input: string | Buffer) {
   await verify(target);
-  const spec = execTarget(target, args);
+  const spec = execTarget(
+    target,
+    target.sandbox
+      ? args
+      : ["perl", "-e", remoteHome + "exec {$ARGV[0]} @ARGV or die $!", "--", ...args],
+  );
   return await new Promise<string>((resolve, reject) => {
     const child = NodeChildProcess.execFile(
       spec.command,
@@ -199,22 +213,31 @@ export async function available(stateDir: string): Promise<DesktopGrant[]> {
   return JSON.parse(reply);
 }
 
-export async function connected(child: NodeChildProcess.ChildProcessWithoutNullStreams) {
+export async function connected(stderr: NodeJS.ReadableStream) {
   await new Promise<void>((resolve, reject) => {
-    // oxlint-disable-next-line effecttsgo/global-timers -- Bound the child process handshake outside Effect.
+    const expected = "connected\n";
+    let received = "";
+    // oxlint-disable-next-line effecttsgo/global-timers -- Bound the entire handshake, including partial reads.
     const timer = NodeTimers.setTimeout(
-      () => reject(new Error("Guest handshake timed out.")),
+      () => finish(new Error("Guest handshake timed out.")),
       10000,
     );
-    child.once("close", () => {
+    function finish(error?: Error) {
       NodeTimers.clearTimeout(timer);
-      reject(new Error("T3 guest unavailable. Attach the updated guest first."));
-    });
-    child.stderr.once("data", (chunk) => {
-      NodeTimers.clearTimeout(timer);
-      if (String(chunk).trim() === "connected") resolve();
-      else reject(new Error("Guest socket unavailable. Attach the updated guest first."));
-    });
+      stderr.off("data", read).off("end", closed).off("close", closed).off("error", finish);
+      if (error) reject(error);
+      else resolve();
+    }
+    function closed() {
+      finish(new Error("T3 guest unavailable. Attach the updated guest first."));
+    }
+    function read(chunk: Buffer) {
+      received += chunk.toString();
+      if (received.startsWith(expected)) finish();
+      else if (!expected.startsWith(received))
+        finish(new Error("Guest socket unavailable. Attach the updated guest first."));
+    }
+    stderr.once("end", closed).once("close", closed).once("error", finish).on("data", read);
   });
 }
 
@@ -227,7 +250,7 @@ export async function share(
 ) {
   await verify(target);
   signal.throwIfAborted();
-  const spec = execTarget(target, ["perl", "-e", relay]);
+  const spec = execTarget(target, ["perl", "-e", target.sandbox ? relay : remoteHome + relay]);
   const child = NodeChildProcess.spawn(spec.command, spec.args, { env: spec.env, stdio: "pipe" });
   let socket: NodeNet.Socket | undefined;
   let stopped = false;
@@ -243,7 +266,7 @@ export async function share(
   child.stdout.on("error", stop);
   child.stderr.on("error", stop);
   try {
-    await connected(child);
+    await connected(child.stderr);
     await verify(target);
     const id = NodeCrypto.randomUUID();
     const result = await control(stateDir, { grants, id });
