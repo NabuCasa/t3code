@@ -1,4 +1,7 @@
 {
+  "1c1ddbbd4567f2ab": "Disabled",
+  "b2df99e263dc559a": "Restricted token",
+  "afc7cee6da500a9f": "This container can read and retain the token for all selected repositories. Set it on the host with",
   "d6de1f8c9d6c86b7": "Share host orchestration",
   "0c1b2d3a841c3d5c": "Any process in this guest can read projects and threads, send messages and launch threads on this desktop and its linked machines. New threads use approval-required mode. Start a new guest session to use host-t3-code.",
   "d51c843805a66c1a": "Revoke host MCP and orchestration",

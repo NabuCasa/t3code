@@ -409,6 +409,13 @@ export const DesktopEnvironmentBootstrapSchema = Schema.Struct({
 
 export const DesktopGrantSchema = Schema.Struct({ name: Schema.String, pin: Schema.String });
 export type DesktopGrant = typeof DesktopGrantSchema.Type;
+// Existing routes store false for off and true for the host CLI. A string pins a keyring owner.
+export const DesktopGithubAccessSchema = Schema.Union([
+  Schema.Boolean,
+  Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,38}$/u)),
+]);
+export type DesktopGithubAccess = typeof DesktopGithubAccessSchema.Type;
+
 export const DesktopDevcontainerSchema = Schema.Struct({
   id: Schema.String,
   folder: Schema.String,
@@ -418,7 +425,8 @@ export const DesktopDevcontainerSchema = Schema.Struct({
   sandbox: Schema.optionalKey(Schema.String),
   shared: Schema.optionalKey(Schema.Array(DesktopGrantSchema)),
   activeMcp: Schema.optionalKey(Schema.Array(DesktopGrantSchema)),
-  github: Schema.optionalKey(Schema.Boolean),
+  githubOwner: Schema.optionalKey(Schema.String),
+  github: Schema.optionalKey(DesktopGithubAccessSchema),
   ports: Schema.optionalKey(
     Schema.Array(Schema.Struct({ remote: Schema.Number, local: Schema.Number })),
   ),
@@ -1199,15 +1207,17 @@ export interface DesktopBridge {
   setClientSettings: (settings: ClientSettings) => Promise<void>;
   getConnectionCatalog: () => Promise<string | null>;
   setConnectionCatalog: (catalog: string, sshTunnelClaim?: string) => Promise<boolean>;
-  listHostRoutes?: () => Promise<readonly { id: string; host: string; github?: boolean }[]>;
-  setHostGithub?: (id: string, enabled: boolean) => Promise<boolean>;
+  listHostRoutes?: () => Promise<
+    readonly { id: string; host: string; github?: DesktopGithubAccess }[]
+  >;
+  setHostGithub?: (id: string, enabled: DesktopGithubAccess) => Promise<boolean>;
   listHostMcp?: () => Promise<readonly DesktopGrant[]>;
   shareHostMcp?: (id: string, grants: readonly DesktopGrant[]) => Promise<boolean>;
   discoverDevcontainers?: () => Promise<readonly DesktopDevcontainer[]>;
   openDevcontainerFolder?: (folder: string) => Promise<DesktopDevcontainer>;
   attachDevcontainer?: (
     id: string,
-    github?: boolean,
+    github?: DesktopGithubAccess,
   ) => Promise<{ host: string; pairingCode: string; portSummary?: string }>;
   discoverSshHosts: () => Promise<readonly DesktopDiscoveredSshHost[]>;
   resolveSshHost: (alias: string) => Promise<DesktopSshEnvironmentTarget>;

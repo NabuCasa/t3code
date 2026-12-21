@@ -1,4 +1,7 @@
 {
+  "1c1ddbbd4567f2ab": "Avstängt",
+  "b2df99e263dc559a": "Begränsad token",
+  "afc7cee6da500a9f": "Containern kan läsa och spara token för alla valda kodarkiv. Ange den på värden med",
   "d6de1f8c9d6c86b7": "Dela värdens orkestrering",
   "0c1b2d3a841c3d5c": "Alla processer i gästen kan läsa projekt och trådar, skicka meddelanden och starta trådar på den här datorn och dess länkade maskiner. Nya trådar använder läget approval-required. Starta en ny gästsession för att använda host-t3-code.",
   "d51c843805a66c1a": "Återkalla värdens MCP och orkestrering",

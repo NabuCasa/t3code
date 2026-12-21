@@ -254,7 +254,7 @@ export function AddEnvironmentDialog({
         setAttaching(container.id);
         const result = await desktopBridge.attachDevcontainer(
           container.id,
-          container.github === true,
+          container.github ?? false,
         );
         portSummary = result.portSummary;
         remotePairingInput = { host: result.host, pairingCode: result.pairingCode };

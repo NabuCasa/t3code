@@ -1,4 +1,7 @@
 {
+  "1c1ddbbd4567f2ab": "Désactivé",
+  "b2df99e263dc559a": "Jeton limité",
+  "afc7cee6da500a9f": "Ce conteneur peut lire et conserver le jeton de tous les dépôts sélectionnés. Configurez-le sur l’hôte avec",
   "d6de1f8c9d6c86b7": "Partager l’orchestration de l’hôte",
   "0c1b2d3a841c3d5c": "Tout processus de l’invité peut lire les projets et les fils, envoyer des messages et lancer des fils sur ce bureau et les machines liées. Les nouveaux fils utilisent le mode approval-required. Lancez une nouvelle session invitée pour utiliser host-t3-code.",
   "d51c843805a66c1a": "Révoquer le MCP et l’orchestration de l’hôte",

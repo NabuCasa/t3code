@@ -140,6 +140,21 @@ describe("GitHubCredentials", () => {
     vi.unstubAllEnvs();
   });
 
+  it.effect("uses only the live broker for a restricted guest", () => {
+    vi.stubEnv("GH_TOKEN", "inherited");
+    vi.stubEnv("T3CODE_GITHUB_OWNER", "example");
+    vi.stubEnv("T3CODE_GH_WRAPPER_DIR", "/wrapper");
+    const { layer, calls } = harness({}, [], { "github.com": "saved" });
+    return Effect.gen(function* () {
+      const credentials = yield* GitHubCredentials.GitHubCredentials;
+      for (let i = 0; i < 2; i++)
+        expect(Redacted.value((yield* credentials.get("github.com")).token)).toBe("active-token");
+      expect(calls).toEqual(
+        Array.from({ length: 2 }, () => ["auth", "token", "--hostname", "github.com"]),
+      );
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect("lets an environment token win over a pinned account, as gh does", () => {
     vi.stubEnv("GH_TOKEN", "from-env");
     const { layer, calls } = harness({ "github.com": { account: "work" } });

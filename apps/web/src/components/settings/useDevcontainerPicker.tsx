@@ -3,10 +3,9 @@ import type { DesktopDevcontainer, DesktopGrant } from "@t3tools/contracts";
 import { useState, type RefObject } from "react";
 import { T, useGT, useMessages } from "gt-react";
 import { requestConfirmDialog } from "~/confirmDialog";
-import { Checkbox } from "../ui/checkbox";
 import { Button } from "../ui/button";
 import { Alert, AlertDescription } from "../ui/alert";
-import { McpChoices } from "./HostAccess";
+import { GithubAccess, McpChoices } from "./HostAccess";
 
 export function useDevcontainerPicker({
   handleAddSavedBackend,
@@ -149,11 +148,12 @@ export function useDevcontainerPicker({
                 </div>
               ) : null}
               {container.sandbox ? null : (
-                <label className="mt-1 flex items-center gap-2 text-xs">
-                  <Checkbox
-                    checked={container.github === true}
+                <div className="mt-1 text-xs">
+                  <GithubAccess
+                    value={container.github ?? false}
+                    owner={container.githubOwner}
                     disabled={isAddingSavedBackend || openingFolder}
-                    onCheckedChange={(checked) => {
+                    change={(checked) => {
                       setContainers(
                         (current) =>
                           current?.map((row) =>
@@ -162,10 +162,9 @@ export function useDevcontainerPicker({
                       );
                     }}
                   />
-                  <T>Share host GitHub CLI access</T>
-                </label>
+                </div>
               )}
-              {container.github ? (
+              {container.github === true ? (
                 <p className="mt-1 text-xs text-muted-foreground">
                   <T>
                     Attaching lets this container read your active GitHub token. The choice is saved

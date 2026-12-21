@@ -4,10 +4,10 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeProcess from "node:process";
 import * as NodePath from "node:path";
 import * as Runtime from "./runtime.ts";
-import { prepareGithub, shareGithub } from "./github.ts";
+import { githubOwner, prepareGithub, shareGithub } from "./github.ts";
 import * as NodeNet from "node:net";
 import { buildRemoteLaunchScript } from "@t3tools/ssh/tunnel";
-import type { DesktopDevcontainer, DesktopGrant } from "@t3tools/contracts";
+import type { DesktopDevcontainer, DesktopGithubAccess, DesktopGrant } from "@t3tools/contracts";
 
 function docker(args: string[], script?: string, command = "docker") {
   return new Promise<string>((resolve, reject) => {
@@ -113,11 +113,15 @@ export async function discover() {
     if (!boxes.length) throw error;
     return [];
   });
-  return [...dockerRows.flatMap((row) => parseContainer(row) ?? []), ...boxes].map(withMcp);
+  return Promise.all(
+    [...dockerRows.flatMap((row) => parseContainer(row) ?? []), ...boxes].map(withMcp),
+  );
 }
-function withMcp(row: DesktopDevcontainer) {
+async function withMcp(row: DesktopDevcontainer) {
+  const owner = row.sandbox ? undefined : await githubOwner(row.folder);
   return {
     ...row,
+    ...(owner ? { githubOwner: owner } : {}),
     shared: currentRoute(row.id)?.grants ?? [],
     activeMcp: Runtime.active(row.id),
   };
@@ -365,7 +369,7 @@ interface Route {
   id: string;
   port: number;
   remotePort: number;
-  github?: boolean;
+  github?: DesktopGithubAccess;
   apps?: { remotePort: number; port: number }[];
 }
 interface Listener {
@@ -378,13 +382,14 @@ interface Forward extends Listener {
   stateDir: string;
   preferred: NonNullable<Route["apps"]>;
   retry?: NodeJS.Timeout;
+  activeOwner?: string | undefined;
   githubRetry?: NodeJS.Timeout;
   githubSetup?: Promise<void>;
   pilot: boolean;
   sandbox?: string;
   id: string;
   remotePort: number;
-  github: boolean;
+  github: DesktopGithubAccess;
   saved: boolean;
   version: string;
   started: string;
@@ -512,7 +517,7 @@ async function listen(route: Route, version: string, stateDir = "") {
     ...(route.sandbox ? { sandbox: route.sandbox } : {}),
     id: route.id,
     remotePort: route.remotePort,
-    github: route.github === true,
+    github: route.github ?? false,
     version,
     saved: route.port !== 0,
     started: "",
@@ -611,7 +616,7 @@ export function finishRouteSave(raw: string, saved: boolean) {
 }
 export function withRoutes(
   raw: string,
-  change?: { id: string; grants?: readonly DesktopGrant[]; github?: boolean },
+  change?: { id: string; grants?: readonly DesktopGrant[]; github?: DesktopGithubAccess },
 ) {
   const catalog: Catalog = JSON.parse(raw);
   const routes: Route[] = [];
@@ -737,18 +742,36 @@ async function recover(f: Forward, preferred?: Route["apps"]) {
   } else await setupGithub(f, target);
   f.started = row.started;
 }
+// The launcher may adopt a newer or independently running server. Never report
+// restricted mode unless the guest process actually started with that owner.
+const verifyRestrictedServer = String.raw`
+info=$("$T3CODE_HOME/ssh-launch/devcontainer/run-t3.sh" __ssh-helper runtime-port "$T3CODE_HOME/userdata/server-runtime.json")
+pid=$(printf %s "$info" | cut -d " " -f 1)
+if ! tr '\0' '\n' < "/proc/$pid/environ" | grep -Fxq "T3CODE_GITHUB_OWNER=$T3CODE_GITHUB_OWNER"; then
+  echo "Stop the existing guest T3 server before enabling restricted GitHub access." >&2
+  exit 1
+fi
+`;
 async function launch(f: Forward, target: DesktopDevcontainer) {
   const script = f.pilot
     ? await Runtime.install(target, f.version)
     : buildRemoteLaunchScript({ archiveVersion: f.version });
+  const owner = typeof f.github === "string" ? f.github : undefined;
+  if (owner && !/^[a-z0-9][a-z0-9-]{0,38}$/u.test(owner)) throw new Error("Invalid GitHub owner.");
   const output = await Runtime.execute(
     target,
     ["sh", "-s", "--", "devcontainer"],
-    (target.sandbox ? "" : prepareGithub) + 'export T3CODE_HOME="$HOME/.t3"\n' + script,
+    (target.sandbox
+      ? ""
+      : (owner ? "export T3CODE_GITHUB_OWNER=" + owner + "\n" : "unset T3CODE_GITHUB_OWNER\n") +
+        prepareGithub) +
+      'export T3CODE_HOME="$HOME/.t3"\n' +
+      (owner ? "(\n" + script + "\n)\n" + verifyRestrictedServer : script),
   );
   const { remotePort, remoteHost } = JSON.parse(output.split("\n").at(-1) ?? "{}");
   if (!validPort(remotePort) || (remoteHost && remoteHost !== "127.0.0.1"))
     throw new Error("Expected an IPv4 loopback server in the devcontainer.");
+  f.activeOwner = owner;
   f.remotePort = remotePort;
   void reconnectMcp(f).catch(() => undefined);
 }
@@ -773,13 +796,20 @@ async function startGithub(f: Forward, target: DesktopDevcontainer) {
   f.stopGithub?.();
   f.stopGithub = undefined;
   if (f.github && forwards.get(f.id) === f) {
-    const dispose: () => void = await shareGithub(f.id, target.user, () => {
-      if (f.stopGithub === dispose) {
-        f.stopGithub = undefined;
-        retryGithub(f, target);
-      }
-    });
-    if (!f.github || forwards.get(f.id) !== f) {
+    const access = f.github;
+    const dispose: () => void = await shareGithub(
+      f.id,
+      target.user,
+      () => {
+        if (f.stopGithub === dispose) {
+          f.stopGithub = undefined;
+          retryGithub(f, target);
+        }
+      },
+      typeof access === "string" ? { owner: access, folder: target.folder } : undefined,
+      () => forwards.get(f.id) === f && f.github === access && f.stopGithub === dispose,
+    );
+    if (f.github !== access || forwards.get(f.id) !== f) {
       dispose();
       return;
     }
@@ -793,7 +823,7 @@ export function hostRoutes() {
     (f) => ({
       id: f.id,
       host: "http://127.0.0.1:" + f.port,
-      ...(f.github ? { github: true } : {}),
+      ...(f.github ? { github: f.github } : {}),
     }),
   );
 }
@@ -804,7 +834,7 @@ export function isSavedDevcontainer(id: string) {
 
 export async function prepareHostGithub(
   id: string,
-  enabled: boolean,
+  enabled: DesktopGithubAccess,
   source: "settings" | "attach" = "settings",
 ) {
   const check = beginChange(id, githubChanges);
@@ -812,7 +842,7 @@ export async function prepareHostGithub(
   const route = currentRoute(id);
   if (!route || route.sandbox || (enabled && !f?.saved && source === "settings"))
     throw new Error("Devcontainer unavailable.");
-  if (!enabled) {
+  if (route.github !== enabled) {
     route.github = false;
     f?.stopGithub?.();
     if (f) {
@@ -822,8 +852,16 @@ export async function prepareHostGithub(
   }
   // Attach starts stopped containers and sets up the broker during recovery.
   const startNow = enabled && source === "settings";
-  const row = startNow ? (await inspections()).find((r) => r.id === id) : undefined;
+  const row =
+    startNow || typeof enabled === "string"
+      ? (await inspections()).find((r) => r.id === id)
+      : undefined;
   const target = row && parseContainer(row);
+  if (typeof enabled === "string") {
+    if (!target) throw new Error("Devcontainer unavailable.");
+    if ((await githubOwner(target.folder)) !== enabled)
+      throw new Error("GitHub origin changed. Refresh and try again.");
+  }
   check();
   if (startNow && !target?.running) throw new Error("Devcontainer unavailable.");
   return {
@@ -834,22 +872,34 @@ export async function prepareHostGithub(
     commit() {
       check();
       route.github = enabled;
-      if (!f || !target) return;
+      if (!f || !target || !startNow) return;
       return async () => {
         if (f.checking) await f.checking.catch(() => undefined);
+        check();
+        if (f.activeOwner !== (typeof enabled === "string" ? enabled : undefined)) {
+          f.started = "";
+          await ensureRunning(f);
+          check();
+        }
+        if (f.githubSetup) await f.githubSetup.catch(() => undefined);
         check();
         if (f.stopGithub) return;
         try {
           await setupGithub(f, target);
         } catch {
           retryGithub(f, target);
-          throw new Error("GitHub access saved. Check your host CLI sign-in. T3 will retry.");
+          throw new Error("GitHub access saved. Check the selected credential. T3 will retry.");
         }
       };
     },
   };
 }
-export async function attach(id: string, archiveVersion: string, github = false, stateDir = "") {
+export async function attach(
+  id: string,
+  archiveVersion: string,
+  github: DesktopGithubAccess = false,
+  stateDir = "",
+) {
   const initial = currentRoute(id);
   const revision = initial && githubChanges.get(initial);
   const checkAccess = () => {
@@ -863,6 +913,8 @@ export async function attach(id: string, archiveVersion: string, github = false,
   checkAccess();
   if (currentRoute(id) !== initial) throw new Error("Environment changed. Refresh and try again.");
   if (target.sandbox) github = false;
+  if (typeof github === "string" && github !== target.githubOwner)
+    throw new Error("GitHub origin changed. Refresh and try again.");
   const forward = await listen(
     {
       id,

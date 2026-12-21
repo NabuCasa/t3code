@@ -1,4 +1,7 @@
 {
+  "1c1ddbbd4567f2ab": "Deaktiviert",
+  "b2df99e263dc559a": "Eingeschränktes Token",
+  "afc7cee6da500a9f": "Dieser Container kann das Token für alle ausgewählten Repositorys lesen und speichern. Auf dem Host einrichten mit",
   "d6de1f8c9d6c86b7": "Host-Orchestrierung freigeben",
   "0c1b2d3a841c3d5c": "Jeder Prozess im Gast kann Projekte und Threads lesen, Nachrichten senden und Threads auf diesem Desktop und seinen verknüpften Rechnern starten. Neue Threads verwenden den Modus approval-required. Starte eine neue Gastsitzung, um host-t3-code zu verwenden.",
   "d51c843805a66c1a": "Host-MCP und Orchestrierung widerrufen",

@@ -1,4 +1,4 @@
-import type { DesktopDevcontainer, DesktopGrant } from "@t3tools/contracts";
+import type { DesktopDevcontainer, DesktopGrant, DesktopGithubAccess } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { useEffect, useState } from "react";
 import { Checkbox } from "../ui/checkbox";
@@ -96,7 +96,7 @@ export function McpChoices({
 export function HostAccess({ runtimeId }: { runtimeId: string }) {
   const gt = useGT();
   const [runtime, setRuntime] = useState<DesktopDevcontainer | null>(null);
-  const [savedGithub, setSavedGithub] = useState(false);
+  const [savedGithub, setSavedGithub] = useState<DesktopGithubAccess>(false);
   const [choices, setChoices] = useState<readonly DesktopGrant[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(true);
@@ -112,7 +112,7 @@ export function HostAccess({ runtimeId }: { runtimeId: string }) {
     ])
       .then(([rows, grants, routes]) => {
         if (!current) return;
-        setSavedGithub(routes?.some((route) => route.id === runtimeId && route.github) ?? false);
+        setSavedGithub(routes?.find((route) => route.id === runtimeId)?.github ?? false);
         setRuntime(rows?.find((row) => row.id === runtimeId) ?? null);
         setChoices(grants ?? null);
       })
@@ -205,22 +205,23 @@ export function HostAccess({ runtimeId }: { runtimeId: string }) {
       ) : null}
       {(runtime ? !runtime.sandbox : savedGithub) && window.desktopBridge?.setHostGithub ? (
         <div className="space-y-1">
-          <label className="flex items-center gap-2">
-            <Checkbox
-              disabled={busy || (runtime !== null && !runtime.running && !runtime.github)}
-              checked={runtime ? runtime.github === true : savedGithub}
-              onCheckedChange={(enabled) =>
-                void update(() => window.desktopBridge?.setHostGithub?.(runtimeId, enabled))
-              }
-            />
-            <T>Share host GitHub CLI access</T>
-          </label>
-          <p className="text-muted-foreground">
-            <T>
-              This container can read and retain your active GitHub token. Access is saved for this
-              container ID.
-            </T>
-          </p>
+          <GithubAccess
+            value={runtime?.github ?? savedGithub}
+            owner={runtime?.githubOwner}
+            disabled={busy}
+            offline={!runtime?.running}
+            change={(enabled) =>
+              void update(() => window.desktopBridge?.setHostGithub?.(runtimeId, enabled))
+            }
+          />
+          {(runtime?.github ?? savedGithub) === true ? (
+            <p className="text-muted-foreground">
+              <T>
+                This container can read and retain your active GitHub token. Access is saved for
+                this container ID.
+              </T>
+            </p>
+          ) : null}
         </div>
       ) : null}
       {runtime?.ports?.length ? (
@@ -234,6 +235,74 @@ export function HostAccess({ runtimeId }: { runtimeId: string }) {
             </div>
           ))}
         </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function GithubAccess({
+  value,
+  owner,
+  disabled,
+  offline = false,
+  change,
+}: {
+  value: DesktopGithubAccess;
+  owner: string | undefined;
+  disabled: boolean;
+  offline?: boolean;
+  change: (access: DesktopGithubAccess) => void;
+}) {
+  if (!owner && typeof value !== "string")
+    return (
+      <label className="flex items-center gap-2">
+        <Checkbox
+          checked={value}
+          disabled={disabled || (offline && !value)}
+          onCheckedChange={change}
+        />
+        <T>Share host GitHub CLI access</T>
+      </label>
+    );
+  return (
+    <div className="space-y-1">
+      <label className="flex items-center gap-2">
+        GitHub
+        <select
+          className="rounded border border-border bg-background px-2 py-1"
+          disabled={disabled}
+          value={value === true ? "cli" : value === false ? "off" : "owner:" + value}
+          onChange={(event) => {
+            const mode = event.currentTarget.value;
+            change(mode === "cli" ? true : mode === "off" ? false : mode.slice(6));
+          }}
+        >
+          <option value="off">
+            <T>Disabled</T>
+          </option>
+          {typeof value === "string" && value !== owner ? (
+            <option disabled value={"owner:" + value}>
+              {value}
+            </option>
+          ) : null}
+          {owner ? (
+            <option value={"owner:" + owner} disabled={offline}>
+              <T>Restricted token</T> · {owner}
+            </option>
+          ) : null}
+          <option value="cli" disabled={offline}>
+            <T>Share host GitHub CLI access</T>
+          </option>
+        </select>
+      </label>
+      {typeof value === "string" ? (
+        <p className="text-muted-foreground">
+          <T>
+            This container can read and retain the token for all selected repositories. Set it on
+            the host with
+          </T>{" "}
+          <code>t3-github-token {value}</code>
+        </p>
       ) : null}
     </div>
   );

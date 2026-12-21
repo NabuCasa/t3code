@@ -8,13 +8,43 @@ import * as NodeTimers from "node:timers";
 // Only T3's child processes pick up this wrapper. No changes to gh's config or the user's shell.
 export const prepareGithub = String.raw`set -eu
 bin="$HOME/.t3/ssh-launch/devcontainer/bin"
-mkdir -p "$bin"
 umask 077
+if [ -n "$(printenv T3CODE_GITHUB_OWNER || true)" ]; then
+  bin="$bin-$T3CODE_GITHUB_OWNER"
+  mkdir -p "$bin"
+  unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_HOST SSH_AUTH_SOCK GIT_ASKPASS SSH_ASKPASS GIT_CONFIG_PARAMETERS
+  export GH_CONFIG_DIR="$bin/../gh-restricted" GH_PROMPT_DISABLED=1
+  export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND=false
+  export GIT_CONFIG_COUNT=4 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=''
+  export GIT_CONFIG_KEY_1=credential.https://github.com.helper GIT_CONFIG_VALUE_1="$bin/git-credential-t3"
+  export GIT_CONFIG_KEY_2=url.https://github.com/.insteadOf GIT_CONFIG_VALUE_2=git@github.com:
+  export GIT_CONFIG_KEY_3=url.https://github.com/.insteadOf GIT_CONFIG_VALUE_3=ssh://git@github.com/
+  cat > "$bin/git-credential-t3.next.$$" <<'HELPER'
+#!/bin/sh
+set -eu
+[ "$1" = get ] || exit 0
+protocol= host=
+while IFS= read -r line && [ -n "$line" ]; do
+  case "$line" in
+    protocol=https) protocol=https ;;
+    host=github.com) host=github.com ;;
+  esac
+done
+[ "$protocol" = https ] && [ "$host" = github.com ] || exit 1
+token=$("$(dirname "$0")/gh" auth token --hostname github.com)
+printf 'username=x-access-token\npassword=%s\n' "$token"
+HELPER
+  chmod 700 "$bin/git-credential-t3.next.$$"
+  mv "$bin/git-credential-t3.next.$$" "$bin/git-credential-t3"
+fi
+mkdir -p "$bin"
 cat > "$bin/gh.next.$$" <<'WRAPPER'
 #!/usr/bin/perl
 use IO::Socket::UNIX;
 my $base = "$ENV{HOME}/.t3/ssh-launch/devcontainer";
-$ENV{PATH} = join(":", grep { $_ ne "$base/bin" } split /:/, $ENV{PATH});
+# Integrated terminals strip T3CODE_* variables. Bind the mode to the executable path.
+my ($owner) = $0 =~ m{/bin-([a-z0-9-]+)/gh$};
+$ENV{PATH} = join(":", grep { $_ ne "$base/bin" && $_ ne "$base/bin-$owner" } split /:/, $ENV{PATH});
 # GH_TOKEN also applies to *.ghe.com. Keep enterprise and ambiguous
 # destinations on the guest's own credentials, before opening the socket.
 sub github_com {
@@ -53,8 +83,13 @@ sub github_com {
 # broker is temporarily unable to obtain a token.
 my $named = @ARGV >= 3 && $ARGV[0] eq "auth" && $ARGV[1] eq "token" &&
   grep { /^(?:--user(?:=|$)|-u)/ } @ARGV;
-if (!$named && !$ENV{GH_TOKEN} && !$ENV{GITHUB_TOKEN} && -S "$base/github.sock" && github_com() &&
-    (my $socket = IO::Socket::UNIX->new(Peer=>"$base/github.sock"))) {
+my $path = $owner ? "$base/github-$owner.sock" : "$base/github.sock";
+if ($owner) {
+  delete @ENV{qw(GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN)};
+  die "Restricted GitHub credential unavailable" if $named || !github_com();
+}
+if (!$named && !$ENV{GH_TOKEN} && !$ENV{GITHUB_TOKEN} && -S $path && ($owner || github_com()) &&
+    (my $socket = IO::Socket::UNIX->new(Peer=>$path))) {
   my $token = <$socket>;
   die "Host GitHub authentication unavailable" unless $token && $token =~ /^\S+$/;
   chomp $token;
@@ -62,6 +97,8 @@ if (!$named && !$ENV{GH_TOKEN} && !$ENV{GITHUB_TOKEN} && -S "$base/github.sock" 
   exit 1 if join(" ", @ARGV) eq "config get user --host github.com";
   $ENV{GH_TOKEN}=$token;
   close $socket;
+} elsif ($owner) {
+  die "Restricted GitHub credential unavailable";
 }
 exec "gh", @ARGV or die "Install GitHub CLI in the devcontainer";
 WRAPPER
@@ -74,7 +111,7 @@ umask 022
 
 const broker = String.raw`use IO::Socket::UNIX; use IO::Select;
 $|=1; $SIG{PIPE}="IGNORE"; umask 0077;
-my $path="$ENV{HOME}/.t3/ssh-launch/devcontainer/github.sock";
+my $path="$ENV{HOME}/.t3/ssh-launch/devcontainer/$ARGV[0]";
 unlink $path if -S $path;
 my $server=IO::Socket::UNIX->new(Local=>$path,Listen=>8) or die;
 my $sel=IO::Select->new(\*STDIN,$server);
@@ -136,11 +173,67 @@ function hostToken() {
   });
 }
 
-export async function shareGithub(id: string, user: string, onDisconnect: () => void) {
-  await hostToken();
+export function githubOwner(folder: string) {
+  return new Promise<string | undefined>((resolve) => {
+    NodeChildProcess.execFile(
+      "git",
+      ["-C", folder, "config", "--local", "--no-includes", "--get", "remote.origin.url"],
+      { timeout: 3000 },
+      (error, stdout) => {
+        const match =
+          /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([a-z0-9][a-z0-9-]{0,38})\/[\w.-]+\/?$/iu.exec(
+            stdout.trim(),
+          );
+        resolve(error ? undefined : match?.[1]?.toLowerCase());
+      },
+    );
+  });
+}
+
+export async function restrictedToken(owner: string, folder: string) {
+  if ((await githubOwner(folder)) !== owner)
+    throw new Error("GitHub origin changed. Check the approved owner.");
+  return new Promise<string>((resolve, reject) => {
+    NodeChildProcess.execFile(
+      "secret-tool",
+      ["lookup", "application", "t3code-devcontainer", "owner", owner],
+      { timeout: 10000 },
+      (error, stdout) => {
+        const token = stdout.trim();
+        if (error || !/^github_pat_[a-zA-Z0-9_]+$/u.test(token))
+          reject(new Error("Run t3-github-token " + owner + " on the desktop first."));
+        else resolve(token);
+      },
+    );
+  });
+}
+
+export async function shareGithub(
+  id: string,
+  user: string,
+  onDisconnect: () => void,
+  restriction?: { owner: string; folder: string },
+  approved: () => boolean = () => true,
+) {
+  const read = restriction
+    ? () => restrictedToken(restriction.owner, restriction.folder)
+    : hostToken;
+  await read();
   const child = NodeChildProcess.spawn(
     "docker",
-    ["exec", "-i", "-u", user, "-w", "/", id, "perl", "-e", remoteHome + broker],
+    [
+      "exec",
+      "-i",
+      "-u",
+      user,
+      "-w",
+      "/",
+      id,
+      "perl",
+      "-e",
+      remoteHome + broker,
+      restriction ? "github-" + restriction.owner + ".sock" : "github.sock",
+    ],
     { stdio: ["pipe", "pipe", "ignore"] },
   );
   const lines = NodeReadline.createInterface({ input: child.stdout });
@@ -170,10 +263,10 @@ export async function shareGithub(id: string, user: string, onDisconnect: () => 
         ready = true;
         resolve(stop);
       } else if (line === "token" && active) {
-        void hostToken()
+        void read()
           .catch(() => "")
           .then((token) => {
-            if (active) child.stdin.write(token + "\n");
+            if (active) child.stdin.write((approved() ? token : "") + "\n");
           });
       }
     });

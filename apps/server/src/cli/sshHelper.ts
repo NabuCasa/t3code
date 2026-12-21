@@ -173,10 +173,20 @@ function matchesBuild(pid: number, runtimeFile: string) {
   if (!bundledGuest) return true;
   try {
     if (NodeFS.readlinkSync("/proc/" + pid + "/exe") !== process.execPath) return false;
+    const owner = NodeFS.readFileSync("/proc/" + pid + "/environ", "utf8")
+      .split("\0")
+      .find((entry) => entry.startsWith("T3CODE_GITHUB_OWNER="));
+    if (
+      owner !==
+      (process.env.T3CODE_GITHUB_OWNER
+        ? "T3CODE_GITHUB_OWNER=" + process.env.T3CODE_GITHUB_OWNER
+        : undefined)
+    )
+      return false;
     const socket = NodePath.join(NodePath.dirname(runtimeFile), "guest-mcp.sock");
     return NodeFS.statSync(socket, { throwIfNoEntry: false })?.isSocket() === true;
   } catch {
-    return true;
+    return !process.env.T3CODE_GITHUB_OWNER;
   }
 }
 const keepServer = Command.make("keep-server", {

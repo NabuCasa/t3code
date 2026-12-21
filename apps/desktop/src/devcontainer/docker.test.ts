@@ -435,3 +435,52 @@ it.skipIf(NodeProcess.platform !== "linux")(
     }
   },
 );
+
+it.skipIf(NodeProcess.platform !== "linux")(
+  "pins restricted gh and git to one owner and fails closed without a broker",
+  async () => {
+    const home = await NodeFSP.mkdtemp("/tmp/t3-pat-");
+    const dir = home + "/.t3/ssh-launch/devcontainer";
+    const env = {
+      HOME: home,
+      PATH: home + ":/usr/bin:/bin",
+      T3CODE_GITHUB_OWNER: "example",
+      GH_TOKEN: "inherited",
+    };
+    const exec = NodeUtil.promisify(NodeChildProcess.execFile);
+    const run = async (command: string) =>
+      (
+        await exec(
+          "sh",
+          [
+            "-c",
+            Github.prepareGithub + "\nunset T3CODE_GITHUB_OWNER T3CODE_GH_WRAPPER_DIR\n" + command,
+          ],
+          { env, cwd: home },
+        )
+      ).stdout.trim();
+    const server = NodeNet.createServer((socket) => socket.end("github_pat_fixture\n"));
+    try {
+      await NodeFSP.writeFile(home + "/gh", '#!/bin/sh\necho "$GH_TOKEN"\n', { mode: 0o700 });
+      await run("git init -q && git remote add origin git@github.com:Example/demo.git");
+      expect(await Github.githubOwner(home)).toBe("example");
+      await expect(run("gh api user")).rejects.toThrow();
+      await new Promise<void>((resolve, reject) =>
+        server.once("error", reject).listen(dir + "/github-example.sock", resolve),
+      );
+      expect(await run("gh api user")).toBe("github_pat_fixture");
+      await expect(run("gh auth token --user personal")).rejects.toThrow();
+      await expect(run("gh api --hostname acme.ghe.com user")).rejects.toThrow();
+      expect(await run("git remote get-url origin")).toBe("https://github.com/Example/demo.git");
+      expect(
+        await run("printf 'protocol=https\\nhost=github.com\\n\\n' | git credential fill"),
+      ).toContain("password=github_pat_fixture");
+      await run("git remote set-url origin https://github.com.evil.test/org/demo");
+      expect(await Github.githubOwner(home)).toBeUndefined();
+      await expect(Github.restrictedToken("example", home)).rejects.toThrow("origin changed");
+    } finally {
+      server.close();
+      await NodeFSP.rm(home, { recursive: true, force: true });
+    }
+  },
+);

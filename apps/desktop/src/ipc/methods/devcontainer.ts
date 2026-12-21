@@ -4,7 +4,11 @@ import {
 } from "../../app/DesktopConnectionCatalogStore.ts";
 import * as Option from "effect/Option";
 import { available } from "../../devcontainer/runtime.ts";
-import { DesktopGrantSchema, DesktopDevcontainerSchema } from "@t3tools/contracts";
+import {
+  DesktopGithubAccessSchema,
+  DesktopGrantSchema,
+  DesktopDevcontainerSchema,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { DesktopEnvironment } from "../../app/DesktopEnvironment.ts";
@@ -37,7 +41,7 @@ export const openDevcontainerFolder = DesktopIpc.makeIpcMethod({
 
 export const attachDevcontainer = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.ATTACH_DEVCONTAINER_CHANNEL,
-  payload: Schema.Struct({ id: Schema.String, github: Schema.Boolean }),
+  payload: Schema.Struct({ id: Schema.String, github: DesktopGithubAccessSchema }),
   result: Schema.Struct({
     host: Schema.String,
     pairingCode: Schema.String,
@@ -103,14 +107,14 @@ export const listHostRoutes = DesktopIpc.makeIpcMethod({
     Schema.Struct({
       id: Schema.String,
       host: Schema.String,
-      github: Schema.optionalKey(Schema.Boolean),
+      github: Schema.optionalKey(DesktopGithubAccessSchema),
     }),
   ),
   handler: () => Effect.sync(Docker.hostRoutes),
 });
 export const setHostGithub = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.SET_HOST_GITHUB,
-  payload: Schema.Struct({ id: Schema.String, enabled: Schema.Boolean }),
+  payload: Schema.Struct({ id: Schema.String, enabled: DesktopGithubAccessSchema }),
   result: Schema.Boolean,
   handler: ({ id, enabled }) => saveAccess(() => Docker.prepareHostGithub(id, enabled)),
 });
