@@ -23,20 +23,24 @@ export interface Channel {
   dispose: () => Promise<void>;
 }
 export interface Host {
+  identity: string | undefined;
   list: () => Promise<Grant[]>;
   open: (grants: Grant[]) => Promise<Channel>;
 }
 
-let guest: { session: NodeHttp2.ClientHttp2Session; names: string[] } | undefined;
+let guest: { session: NodeHttp2.ClientHttp2Session; identity: string; names: string[] } | undefined;
 export function sharedNames() {
   return guest?.names ?? [];
 }
 
 const decodeNames = Schema.decodeUnknownSync(
-  Schema.Array(Schema.Union([McpServerName, Schema.Literal("t3-code")])),
+  Schema.Struct({
+    identity: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
+    names: Schema.Array(Schema.Union([McpServerName, Schema.Literal("t3-code")])),
+  }),
 );
 export const forwardShared = Effect.fn("SharedMcp.forward")(function* (
-  name: string,
+  destination: string,
   provider: string,
   method: string,
   headers: Record<string, string>,
@@ -44,7 +48,10 @@ export const forwardShared = Effect.fn("SharedMcp.forward")(function* (
   revoked: AbortSignal | undefined,
 ) {
   const current = guest;
-  if (!current?.names.includes(name)) return HttpServerResponse.empty({ status: 404 });
+  // Old agent configurations must never follow a new desktop after reconnect.
+  const name = destination.slice(65);
+  if (!current || !destination.startsWith(current.identity + ".") || !current.names.includes(name))
+    return HttpServerResponse.empty({ status: 404 });
   const request = yield* Effect.acquireRelease(
     Effect.try({
       try: () => {
@@ -115,10 +122,14 @@ async function acceptGuest(socket: NodeNet.Socket, changed?: () => void) {
     body += chunk;
     if (body.length > 65536) throw new Error("Invalid grant list");
   }
-  const names = decodeNames(JSON.parse(body));
+  const { identity, names } = decodeNames(JSON.parse(body));
   if (session.destroyed) return;
-  guest?.session.destroy();
-  guest = { session, names: [...names] };
+  // Do not let two desktops displace each other on every reconnect timer.
+  if (guest && !guest.session.destroyed) {
+    session.destroy();
+    return;
+  }
+  guest = { session, identity, names: [...names] };
   changed?.();
   const ack = session.request({ ":path": "/ready" });
   ack
@@ -208,6 +219,7 @@ async function acceptHost(
     socket.end((await ready) ? "ready\n" : "closed\n");
     return;
   }
+  if (!host.identity) throw new Error("Desktop identity unavailable");
   const channel = await host.open(message.grants);
   if (socket.destroyed) {
     await channel.dispose();
@@ -230,7 +242,7 @@ async function acceptHost(
   session.on("stream", (stream, h) => {
     stream.on("error", () => stream.destroy());
     if (h["x-provider"] === undefined && h[":path"] === "/names") {
-      stream.end(JSON.stringify(channel.names));
+      stream.end(JSON.stringify({ identity: host.identity, names: channel.names }));
       return;
     }
     if (h["x-provider"] === undefined && h[":path"] === "/ready") {
@@ -269,7 +281,9 @@ export function withSharedServers(
   routed: McpProviderSessionTools,
   credential: { readonly endpoint: string; readonly authorizationHeader: string },
 ): McpProviderSessionTools {
-  const extra = sharedNames()
+  if (!guest) return routed;
+  const { identity, names } = guest;
+  const extra = names
     .filter(
       (name) =>
         !routed.servers.some((s) => s.name === "host-" + name) &&
@@ -279,7 +293,7 @@ export function withSharedServers(
       name: "host-" + name,
       transport: {
         type: "http" as const,
-        url: credential.endpoint + "/up/~" + name,
+        url: credential.endpoint + "/up/~" + identity + "." + name,
         headers: [
           { name: "Authorization", value: credential.authorizationHeader, sensitive: true },
         ],

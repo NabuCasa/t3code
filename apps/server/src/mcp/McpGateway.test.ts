@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- the upstream MCP server is a plain node:http server the gateway reaches over a real socket
+import * as NodeHttp2 from "node:http2";
 import * as NodeNet from "node:net";
 import * as NodeFSP from "node:fs/promises";
 import * as Shared from "./SharedMcp.ts";
@@ -953,13 +954,48 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
     assert.strictEqual(ack, "ready\n");
     yield* Effect.promise(() => connected.promise);
     assert.deepStrictEqual(Shared.sharedNames(), ["t3-code", "logs", "ready"]);
+    // A second desktop's automatic reconnect must not displace the first one.
+    const takeover = yield* Effect.promise(
+      () =>
+        new Promise<boolean>((resolve, reject) => {
+          const socket = NodeNet.connect(dir + "/guest");
+          socket.once("error", reject);
+          socket.once("connect", () => {
+            const second = NodeHttp2.performServerHandshake(socket);
+            let offered = false;
+            second.on("error", reject);
+            second.on("stream", (stream, headers) => {
+              if (headers[":path"] === "/names") {
+                offered = true;
+                stream.end(JSON.stringify({ identity: "a".repeat(64), names: ["t3-code"] }));
+              } else {
+                resolve(true);
+                second.destroy();
+              }
+            });
+            second.once("close", () =>
+              offered ? resolve(false) : reject(new Error("No handshake")),
+            );
+          });
+        }),
+    );
+    assert.isFalse(takeover);
+    assert.deepStrictEqual(Shared.sharedNames(), ["t3-code", "logs", "ready"]);
     const advertised = Shared.withSharedServers(agentTools([], []), {
       endpoint: "http://localhost/mcp",
       authorizationHeader: "Bearer session-a",
     });
     assert.isTrue(advertised.servers.some((server) => server.name === "host-t3-code"));
+    const pathFor = (name: string) => {
+      const transport = advertised.servers.find(
+        (server) => server.name === "host-" + name,
+      )?.transport;
+      if (transport?.type !== "http") throw new Error("Expected an HTTP server");
+      return new URL(transport.url).pathname;
+    };
+    assert.strictEqual(pathFor("logs"), "/mcp/up/~" + host.identity + ".logs");
     const guest = yield* handlerFor(services, { enabled: false, servers: [] });
-    const unauthorized = yield* call(guest.handler, "/mcp/up/~logs", {
+    const unauthorized = yield* call(guest.handler, pathFor("logs"), {
       bearer: "invalid",
       body: rpc("initialize"),
     });
@@ -977,7 +1013,11 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
       });
     yield* attach(threadA, "credential-a");
     yield* attach(threadB, "credential-b");
-    const forwarded = yield* call(guest.handler, "/mcp/up/~t3-code", { bearer: "session-a" });
+    for (const path of ["/mcp/up/~t3-code", "/mcp/up/~" + "a".repeat(64) + ".t3-code"]) {
+      const wrong = yield* call(guest.handler, path, { bearer: "session-a" });
+      assert.strictEqual(wrong.status, 404);
+    }
+    const forwarded = yield* call(guest.handler, pathFor("t3-code"), { bearer: "session-a" });
     assert.strictEqual(yield* Effect.promise(() => forwarded.text()), "/mcp");
     const denied = yield* call(guest.handler, "/mcp/up/~other", {
       bearer: "session-a",
@@ -987,7 +1027,7 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
     assert.deepStrictEqual(upstream.hits, []);
     yield* attach(threadA, "upload");
     sessions.set("upload", scopeOf(threadA, "upload"));
-    const upload = yield* call(guest.handler, "/mcp/up/~logs", {
+    const upload = yield* call(guest.handler, pathFor("logs"), {
       bearer: "upload",
       body: new ReadableStream<Uint8Array>(
         {
@@ -1004,19 +1044,19 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
     assert.deepStrictEqual(upstream.hits, []);
     yield* attach(threadA, "stream");
     sessions.set("stream", scopeOf(threadA, "stream"));
-    const viaPipe = yield* call(guest.handler, "/mcp/up/~logs", {
+    const viaPipe = yield* call(guest.handler, pathFor("logs"), {
       bearer: "stream",
       body: rpc("initialize"),
     });
     assert.strictEqual(viaPipe.status, 200);
     assert.strictEqual(viaPipe.headers.get("mcp-session-id"), "upstream-session");
     // Control paths also happen to be valid server names.
-    const ready = yield* call(guest.handler, "/mcp/up/~ready", { bearer: "stream" });
+    const ready = yield* call(guest.handler, pathFor("ready"), { bearer: "stream" });
     assert.strictEqual(ready.headers.get("mcp-session-id"), "upstream-session");
     yield* Effect.promise(() => ready.text());
     const deleted = yield* Effect.promise(() =>
       guest.handler(
-        new Request("http://t3.local/mcp/up/~ready", {
+        new Request("http://t3.local" + pathFor("ready"), {
           method: "DELETE",
           headers: { authorization: "Bearer stream", "mcp-session-id": "upstream-session" },
         }),
@@ -1024,32 +1064,32 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
     );
     assert.strictEqual(deleted.status, 204);
     assert.isNull(deleted.body);
-    const held = yield* call(guest.handler, "/mcp/up/~logs", {
+    const held = yield* call(guest.handler, pathFor("logs"), {
       bearer: "stream",
       body: rpc("tools/call", 3, { name: "slow" }),
       headers: { "mcp-session-id": "upstream-session" },
     });
     const first = yield* Effect.promise(() => held.body!.getReader().read());
     assert.isFalse(first.done);
-    const stalled = yield* call(guest.handler, "/mcp/up/~logs", {
+    const stalled = yield* call(guest.handler, pathFor("logs"), {
       bearer: "stream",
       body: rpc("tools/call", 4, { name: "stall" }),
       headers: { "mcp-session-id": "upstream-session" },
     }).pipe(Effect.forkChild);
     yield* Effect.promise(() => upstream.stallArrived);
     yield* gateway.revokeCredential("stream");
-    const detached = yield* call(guest.handler, "/mcp/up/~logs", { bearer: "stream" });
+    const detached = yield* call(guest.handler, pathFor("logs"), { bearer: "stream" });
     assert.strictEqual(detached.status, 401);
     sessions.delete("stream");
     assert.isFalse((yield* Fiber.join(stalled)).ok);
     yield* Effect.promise(() => upstream.heldClosed);
-    const unaffected = yield* call(guest.handler, "/mcp/up/~logs", {
+    const unaffected = yield* call(guest.handler, pathFor("logs"), {
       bearer: "session-b",
       body: rpc("initialize"),
     });
     assert.strictEqual(unaffected.status, 200);
     yield* Effect.promise(() => unaffected.text());
-    const interrupted = yield* call(guest.handler, "/mcp/up/~logs", {
+    const interrupted = yield* call(guest.handler, pathFor("logs"), {
       bearer: "session-b",
       body: rpc("tools/call", 5, { name: "stall" }),
       headers: { "mcp-session-id": "upstream-session" },

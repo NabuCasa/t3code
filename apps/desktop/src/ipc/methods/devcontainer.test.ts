@@ -7,16 +7,16 @@ import * as Option from "effect/Option";
 import { vi } from "vite-plus/test";
 import { DesktopConnectionCatalogStore } from "../../app/DesktopConnectionCatalogStore.ts";
 import * as Docker from "../../devcontainer/docker.ts";
-import { attachDevcontainer, setHostGithub } from "./devcontainer.ts";
+import { attachDevcontainer, setHostGithub, shareHostMcp } from "./devcontainer.ts";
 
 it.live("persists a revocation while another guest is waiting for its broker", () => {
   let catalog = "";
   return Effect.gen(function* () {
     const started = Promise.withResolvers<void>();
     const ready = Promise.withResolvers<void>();
-    using _github = vi
-      .spyOn(Docker, "prepareHostGithub")
-      .mockImplementation(async (id, enabled) => ({
+    using _github = vi.spyOn(Docker, "prepareHostGithub").mockImplementation((id, enabled) => ({
+      reduction: undefined,
+      validate: async () => ({
         catalog: (raw) => raw + id,
         commit: () =>
           enabled
@@ -25,7 +25,8 @@ it.live("persists a revocation while another guest is waiting for its broker", (
                 return ready.promise;
               }
             : undefined,
-      }));
+      }),
+    }));
     const pending = yield* setHostGithub
       .handler({ id: "first", enabled: true })
       .pipe(Effect.forkChild);
@@ -64,14 +65,40 @@ it.live("keeps GitHub revoked across a failed reattach and desktop restart", () 
       if (!address || typeof address === "string") throw new Error("Expected TCP listener");
       const port = address.port;
       const host = "http://127.0.0.1:" + port;
+      const retained = { name: "keep", pin: "same" };
       catalog = JSON.stringify({
         profiles: [{ httpBaseUrl: host }],
-        devcontainers: [{ id, port, remotePort: 3773, github: true }],
+        devcontainers: [
+          {
+            id,
+            port,
+            remotePort: 3773,
+            github: true,
+            grants: [retained, { name: "old", pin: "old" }],
+          },
+        ],
       });
       const restart = () =>
         Effect.promise(() => Docker.restoreRoutes(catalog, "0.1.17", "/unused"));
       yield* restart();
       assert.deepStrictEqual(Docker.hostRoutes(), [{ id, host, github: true }]);
+      // A failed replacement must leave only the retained permissions on disk.
+      const original = catalog;
+      const mcp = yield* Effect.exit(
+        shareHostMcp.handler({ id, grants: [retained, { name: "new", pin: "new" }] }),
+      );
+      assert.strictEqual(mcp._tag, "Failure");
+      const github = yield* Effect.exit(setHostGithub.handler({ id, enabled: "other" }));
+      assert.strictEqual(github._tag, "Failure");
+      Docker.closeAll();
+      yield* restart();
+      assert.deepStrictEqual(Docker.hostRoutes(), [{ id, host }]);
+      assert.deepStrictEqual(JSON.parse(Docker.withRoutes(catalog)).devcontainers[0].grants, [
+        retained,
+      ]);
+      Docker.closeAll();
+      catalog = original;
+      yield* restart();
       using failed = vi.spyOn(Docker, "attach").mockRejectedValue(new Error("Backend unavailable"));
       const attempt = (github: boolean) => Effect.exit(attachDevcontainer.handler({ id, github }));
       assert.strictEqual((yield* attempt(false))._tag, "Failure");

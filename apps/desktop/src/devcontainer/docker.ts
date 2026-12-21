@@ -327,11 +327,7 @@ function beginChange(id: string, revisions: WeakMap<object, symbol>) {
   };
 }
 
-export async function prepareHostMcp(
-  stateDir: string,
-  id: string,
-  grants: readonly DesktopGrant[],
-) {
+export function prepareHostMcp(stateDir: string, id: string, grants: readonly DesktopGrant[]) {
   const check = beginChange(id, mcpChanges);
   reduceHostMcp(id, grants);
   const f = forwards.get(id);
@@ -339,26 +335,37 @@ export async function prepareHostMcp(
   const additions = grants.filter(
     (g) => !existing.some((old) => old.name === g.name && old.pin === g.pin),
   );
-  if (
-    additions.length &&
-    (!f?.saved ||
-      !sameGrants(additions, eligibleGrants(additions, await Runtime.available(stateDir))))
-  )
-    throw new Error("Host sign-ins changed. Refresh and try again.");
-  check();
   return {
-    catalog(raw: string) {
+    reduction: additions.length
+      ? (raw: string) => {
+          check();
+          return withRoutes(raw, { id, grants: existing });
+        }
+      : undefined,
+    async validate() {
       check();
-      return withRoutes(raw, { id, grants });
-    },
-    commit() {
+      if (
+        additions.length &&
+        (!f?.saved ||
+          !sameGrants(additions, eligibleGrants(additions, await Runtime.available(stateDir))))
+      )
+        throw new Error("Host sign-ins changed. Refresh and try again.");
       check();
-      if (!f?.saved || (sameGrants(f.grants, grants) && f.stateDir === stateDir)) return;
-      revokeShare(id);
-      f.stateDir = stateDir;
-      f.grants = grants;
-      startMcp(f);
-      return () => reconnectMcp(f).catch(() => undefined);
+      return {
+        catalog(raw: string) {
+          check();
+          return withRoutes(raw, { id, grants });
+        },
+        commit() {
+          check();
+          if (!f?.saved || (sameGrants(f.grants, grants) && f.stateDir === stateDir)) return;
+          revokeShare(id);
+          f.stateDir = stateDir;
+          f.grants = grants;
+          startMcp(f);
+          return () => reconnectMcp(f).catch(() => undefined);
+        },
+      };
     },
   };
 }
@@ -832,7 +839,7 @@ export function isSavedDevcontainer(id: string) {
   return !!route && !route.sandbox && (!("saved" in route) || route.saved);
 }
 
-export async function prepareHostGithub(
+export function prepareHostGithub(
   id: string,
   enabled: DesktopGithubAccess,
   source: "settings" | "attach" | "paired" = "settings",
@@ -840,8 +847,7 @@ export async function prepareHostGithub(
   const check = beginChange(id, githubChanges);
   const f = forwards.get(id);
   const route = currentRoute(id);
-  if (!route || route.sandbox || (enabled && !f?.saved && source === "settings"))
-    throw new Error("Devcontainer unavailable.");
+  if (!route || route.sandbox) throw new Error("Devcontainer unavailable.");
   // Persist a revocation before attempting reattachment. A new grant must wait
   // until the backend passes its probe and returns a pairing credential.
   if (source === "attach" && enabled !== route.github) enabled = false;
@@ -855,45 +861,59 @@ export async function prepareHostGithub(
   }
   // Attach starts stopped containers and sets up the broker during recovery.
   const startNow = enabled && source !== "attach";
-  const row =
-    startNow || typeof enabled === "string"
-      ? (await inspections()).find((r) => r.id === id)
-      : undefined;
-  const target = row && parseContainer(row);
-  if (typeof enabled === "string") {
-    if (!target) throw new Error("Devcontainer unavailable.");
-    if ((await githubOwner(target.folder)) !== enabled)
-      throw new Error("GitHub origin changed. Refresh and try again.");
-  }
-  check();
-  if (startNow && !target?.running) throw new Error("Devcontainer unavailable.");
   return {
-    catalog(raw: string) {
+    reduction:
+      source === "settings" && enabled && !route.github
+        ? (raw: string) => {
+            check();
+            return withRoutes(raw, { id, github: false });
+          }
+        : undefined,
+    async validate() {
       check();
-      return withRoutes(raw, { id, github: enabled });
-    },
-    commit() {
+      if (enabled && !f?.saved && source === "settings")
+        throw new Error("Devcontainer unavailable.");
+      const row =
+        startNow || typeof enabled === "string"
+          ? (await inspections()).find((r) => r.id === id)
+          : undefined;
+      const target = row && parseContainer(row);
+      if (typeof enabled === "string") {
+        if (!target) throw new Error("Devcontainer unavailable.");
+        if ((await githubOwner(target.folder)) !== enabled)
+          throw new Error("GitHub origin changed. Refresh and try again.");
+      }
       check();
-      route.github = enabled;
-      if (!f || !target || !startNow) return;
-      f.github = enabled;
-      return async () => {
-        if (f.checking) await f.checking.catch(() => undefined);
-        check();
-        if (f.activeGithub !== enabled) {
-          f.started = "";
-          await ensureRunning(f);
+      if (startNow && !target?.running) throw new Error("Devcontainer unavailable.");
+      return {
+        catalog(raw: string) {
           check();
-        }
-        if (f.githubSetup) await f.githubSetup.catch(() => undefined);
-        check();
-        if (f.stopGithub) return;
-        try {
-          await setupGithub(f, target);
-        } catch {
-          retryGithub(f, target);
-          throw new Error("GitHub access saved. Check the selected credential. T3 will retry.");
-        }
+          return withRoutes(raw, { id, github: enabled });
+        },
+        commit() {
+          check();
+          route.github = enabled;
+          if (!f || !target || !startNow) return;
+          f.github = enabled;
+          return async () => {
+            if (f.checking) await f.checking.catch(() => undefined);
+            check();
+            if (f.activeGithub !== enabled) {
+              f.started = "";
+              await ensureRunning(f);
+              check();
+            }
+            if (f.githubSetup) await f.githubSetup.catch(() => undefined);
+            check();
+            if (f.stopGithub) return;
+            try {
+              await setupGithub(f, target);
+            } catch {
+              retryGithub(f, target);
+              throw new Error("GitHub access saved. Check the selected credential. T3 will retry.");
+            }
+          };
+        },
       };
     },
   };
@@ -971,7 +991,9 @@ ${runner} auth pairing create --ttl 2m --label "T3 Desktop devcontainer" --json
     if (typeof credential !== "string" || !credential) throw new Error("No pairing code returned.");
     checkAccess();
     if (forwards.get(id) !== forward) throw new Error("Devcontainer unavailable.");
-    const grant = pendingGrant ? await prepareHostGithub(id, github, "paired") : undefined;
+    const grant = pendingGrant
+      ? await prepareHostGithub(id, github, "paired").validate()
+      : undefined;
     return { host, pairingCode: credential, portSummary: forward.summary, grant };
   } catch (error) {
     if (!forward.saved) close(forward);

@@ -104,8 +104,8 @@ describe("devcontainer discovery", () => {
       expect(JSON.parse(withRoutes(saved)).devcontainers[0].apps).toEqual(apps);
       const attaching = attach(row.id, "0.1.17", true);
       await vi.advanceTimersByTimeAsync(0);
-      const enabling = await prepareHostGithub(row.id, true);
-      const disable = await prepareHostGithub(row.id, false);
+      const enabling = await prepareHostGithub(row.id, true).validate();
+      const disable = await prepareHostGithub(row.id, false).validate();
       expect(JSON.parse(disable.catalog(saved)).devcontainers[0].github).toBe(false);
       disable.commit();
       expect(() => enabling.commit()).toThrow("Host access changed");
@@ -122,7 +122,7 @@ describe("devcontainer discovery", () => {
         .spyOn(globalThis, "fetch")
         .mockImplementation(async () => Response.json({ environmentId: "guest" }));
       launch.mockResolvedValue('{"remotePort":3773,"credential":"test"}');
-      const reattach = await prepareHostGithub(row.id, true, "attach");
+      const reattach = await prepareHostGithub(row.id, true, "attach").validate();
       expect(JSON.parse(reattach.catalog(saved)).devcontainers[0].github).toBe(false);
       reattach.commit();
       const { grant } = await attach(row.id, "0.1.17", true);
@@ -309,7 +309,8 @@ it("keeps offline approvals and port choices through catalog rewrites and persis
     _boxes.mockResolvedValue([]);
     await restoreRoutes(saved, "0.1.17", "/unused");
     expect(
-      JSON.parse((await prepareHostMcp("/unused", id, [])).catalog(saved)).devcontainers[0].grants,
+      JSON.parse((await prepareHostMcp("/unused", id, []).validate()).catalog(saved))
+        .devcontainers[0].grants,
     ).toEqual([]);
 
     expect(JSON.parse(withRoutes(saved)).devcontainers[0].grants).toEqual([]);
@@ -320,7 +321,13 @@ it("keeps offline approvals and port choices through catalog rewrites and persis
       devcontainers: [{ id: dockerId, port, remotePort: 3773, github: true }],
     });
     await restoreRoutes(occupied, "0.1.17", "/unused");
-    await prepareHostGithub(dockerId, false);
+    const switchMode = prepareHostGithub(dockerId, "other");
+    const reduced = switchMode.reduction!(occupied);
+    await expect(switchMode.validate()).rejects.toThrow("unavailable");
+    closeAll();
+    await restoreRoutes(reduced, "0.1.17", "/unused");
+    expect(JSON.parse(withRoutes(occupied)).devcontainers[0].github).toBe(false);
+    await prepareHostGithub(dockerId, false).validate();
     expect(JSON.parse(withRoutes(occupied)).devcontainers[0].github).toBe(false);
     closeAll();
     await new Promise<void>((resolve) => listener.close(() => resolve()));
@@ -329,11 +336,14 @@ it("keeps offline approvals and port choices through catalog rewrites and persis
     expect(JSON.parse(rewritten).devcontainers[0]).toMatchObject({ id, grants, apps });
 
     using revoke = vi.spyOn(Runtime, "revoke");
-    await expect(prepareHostMcp("/unused", id, [{ name: "logs", pin: "moved" }])).rejects.toThrow();
+    const replace = prepareHostMcp("/unused", id, [{ name: "logs", pin: "moved" }]);
+    const retained = replace.reduction!(rewritten);
+    await expect(replace.validate()).rejects.toThrow();
+    expect(JSON.parse(retained).devcontainers[0].grants).toBeUndefined();
     const validation = Promise.withResolvers<typeof grants>();
     _servers.mockReturnValueOnce(validation.promise);
-    const stale = prepareHostMcp("/unused", id, grants);
-    const revokeAll = await prepareHostMcp("/unused", id, []);
+    const stale = prepareHostMcp("/unused", id, grants).validate();
+    const revokeAll = await prepareHostMcp("/unused", id, []).validate();
     validation.resolve(grants);
     await expect(stale).rejects.toThrow("Host access changed");
     expect(revoke).toHaveBeenCalledWith(id);

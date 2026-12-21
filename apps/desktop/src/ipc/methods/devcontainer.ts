@@ -55,7 +55,7 @@ export const attachDevcontainer = DesktopIpc.makeIpcMethod({
       try: () => Docker.attach(id, environment.appVersion, github, environment.stateDir),
       catch: failure,
     });
-    if (grant) yield* saveAccess(async () => grant);
+    if (grant) yield* saveAccess(() => ({ validate: async () => grant }));
     return result;
   }),
 });
@@ -71,25 +71,35 @@ export const listHostMcp = DesktopIpc.makeIpcMethod({
 // Only the read/modify/write needs the catalog lock. Both preparation and
 // activation can wait on Docker, the host keyring, or a guest handshake.
 const saveAccess = Effect.fn("desktop.hostAccess.save")(function* (
-  prepare: () => Promise<{
-    catalog: (raw: string) => string;
-    commit: () => (() => Promise<void>) | undefined;
-  }>,
+  prepare: () => {
+    reduction?: ((raw: string) => string) | undefined;
+    validate: () => Promise<{
+      catalog: (raw: string) => string;
+      commit: () => (() => Promise<void>) | undefined;
+    }>;
+  },
 ) {
   const store = yield* DesktopConnectionCatalogStore;
-  const change = yield* Effect.tryPromise({ try: prepare, catch: failure });
-  const start = yield* serializeCatalog(
-    Effect.gen(function* () {
-      const raw = yield* store.get;
-      if (Option.isNone(raw))
-        return yield* new DevcontainerError({ message: "No saved environment." });
-      const updated = yield* Effect.try({ try: () => change.catalog(raw.value), catch: failure });
-      if (!(yield* store.set(updated)))
-        return yield* new DevcontainerError({ message: "Could not save host access." });
-      // Publish the saved permissions before another writer snapshots the routes.
-      return yield* Effect.try({ try: change.commit, catch: failure });
-    }),
-  ).pipe(Effect.mapError(failure));
+  const persist = Effect.fn("desktop.hostAccess.persist")(function* (
+    catalog: (raw: string) => string,
+    commit?: () => (() => Promise<void>) | undefined,
+  ) {
+    const raw = yield* store.get;
+    if (Option.isNone(raw))
+      return yield* new DevcontainerError({ message: "No saved environment." });
+    const updated = yield* Effect.try({ try: () => catalog(raw.value), catch: failure });
+    if (!(yield* store.set(updated)))
+      return yield* new DevcontainerError({ message: "Could not save host access." });
+    return yield* Effect.try({ try: () => commit?.(), catch: failure });
+  });
+  const staged = yield* Effect.try({ try: prepare, catch: failure });
+  // Never restore revoked permissions if the replacement cannot be validated.
+  if (staged.reduction)
+    yield* serializeCatalog(persist(staged.reduction)).pipe(Effect.mapError(failure));
+  const change = yield* Effect.tryPromise({ try: staged.validate, catch: failure });
+  const start = yield* serializeCatalog(persist(change.catalog, change.commit)).pipe(
+    Effect.mapError(failure),
+  );
   if (start) yield* Effect.tryPromise({ try: start, catch: failure });
   return true;
 });

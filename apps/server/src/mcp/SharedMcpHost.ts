@@ -68,6 +68,11 @@ export const makeSharedHost = Effect.gen(function* () {
     return result;
   });
   return {
+    // The orchestration pin includes this desktop server's persistent environment ID,
+    // even when the guest is only approved for ordinary MCP servers.
+    identity: orchestration
+      ? NodeCrypto.createHash("sha256").update(orchestration.pin).digest("hex")
+      : undefined,
     list: async () => [
       ...(orchestration ? [{ name: "t3-code", pin: orchestration.pin }] : []),
       ...(await runChannel(eligible())).map((s) => s.grant),
