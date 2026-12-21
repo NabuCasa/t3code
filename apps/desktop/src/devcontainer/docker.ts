@@ -744,20 +744,32 @@ export function hostRoutes() {
     }),
   );
 }
-export async function prepareHostGithub(id: string, enabled: boolean) {
+export function isSavedDevcontainer(id: string) {
+  const route = currentRoute(id);
+  return !!route && !route.sandbox && forwards.get(id)?.saved !== false;
+}
+
+export async function prepareHostGithub(
+  id: string,
+  enabled: boolean,
+  source: "settings" | "attach" = "settings",
+) {
   const check = beginChange(id, githubChanges);
   const f = forwards.get(id);
   const route = currentRoute(id);
-  if (!route || route.sandbox || (enabled && !f)) throw new Error("Devcontainer unavailable.");
+  if (!route || route.sandbox || (enabled && !f && source === "settings"))
+    throw new Error("Devcontainer unavailable.");
   if (!enabled) {
     route.github = false;
     f?.stopGithub?.();
     if (f) f.stopGithub = undefined;
   }
-  const row = enabled ? (await inspections()).find((r) => r.id === id) : undefined;
+  // Attach starts stopped containers and sets up the broker during recovery.
+  const startNow = enabled && source === "settings";
+  const row = startNow ? (await inspections()).find((r) => r.id === id) : undefined;
   const target = row && parseContainer(row);
   check();
-  if (enabled && !target?.running) throw new Error("Devcontainer unavailable.");
+  if (startNow && !target?.running) throw new Error("Devcontainer unavailable.");
   return {
     catalog(raw: string) {
       check();
@@ -765,8 +777,8 @@ export async function prepareHostGithub(id: string, enabled: boolean) {
     },
     commit() {
       check();
-      if (!enabled || !f || !target) return;
-      f.github = true;
+      route.github = enabled;
+      if (!f || !target) return;
       return async () => {
         if (f.checking) await f.checking.catch(() => undefined);
         check();
@@ -813,6 +825,7 @@ export async function attach(id: string, archiveVersion: string, github = false)
   forward.pilot = true;
   forward.started = "";
   if (forward.github !== github) {
+    if (forward.saved) throw new Error("GitHub access changed. Refresh and try again.");
     forward.stopGithub?.();
     forward.stopGithub = undefined;
     forward.github = github;
