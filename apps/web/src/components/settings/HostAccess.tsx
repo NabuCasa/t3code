@@ -1,0 +1,309 @@
+import type { DesktopDevcontainer, DesktopGrant, DesktopGithubAccess } from "@t3tools/contracts";
+import { T, useGT } from "gt-react";
+import { useEffect, useState } from "react";
+import { Checkbox } from "../ui/checkbox";
+import { Button } from "../ui/button";
+
+export function useHostRoute(urls: readonly (string | null)[]) {
+  const key = urls
+    .filter((url) => url?.startsWith("http://127.0.0.1:"))
+    .map((url) => url?.replace(/\/$/u, ""))
+    .join("\n");
+  const [match, setMatch] = useState<{ key: string; id: string } | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Resolve saved loopback routes against the desktop process when the node changes.
+  useEffect(() => {
+    if (!key || !window.desktopBridge?.listHostRoutes) return;
+    let current = true;
+    void window.desktopBridge
+      .listHostRoutes()
+      .then((routes) => {
+        const matches = routes.filter((route) => key.split("\n").includes(route.host));
+        if (current)
+          setMatch(matches.length === 1 && matches[0] ? { key, id: matches[0].id } : null);
+      })
+      .catch(() => {
+        if (current) setMatch(null);
+      });
+    return () => {
+      current = false;
+    };
+  }, [key]);
+  return match?.key === key ? match.id : null;
+}
+
+export function McpChoices({
+  grants,
+  selected,
+  disabled,
+  change,
+}: {
+  grants: readonly DesktopGrant[] | null;
+  selected: readonly DesktopGrant[];
+  disabled: boolean;
+  change: (next: readonly DesktopGrant[]) => void;
+}) {
+  const orchestration = grants?.find((g) => g.name === "t3-code");
+  const servers = grants?.filter((g) => g.name !== "t3-code");
+  const choice = (grant: DesktopGrant) => (
+    <label key={grant.pin} className="mt-1 flex items-center gap-2 text-xs">
+      <Checkbox
+        checked={selected.some((g) => g.pin === grant.pin)}
+        disabled={disabled}
+        onCheckedChange={(checked) =>
+          change(
+            checked
+              ? [...selected.filter((g) => g.name !== grant.name), grant]
+              : selected.filter((g) => g.pin !== grant.pin),
+          )
+        }
+      />
+      {grant.name === "t3-code" ? <T>Share host orchestration</T> : <span>host-{grant.name}</span>}
+    </label>
+  );
+  return (
+    <>
+      {orchestration ? (
+        <div className="mb-3 space-y-1">
+          {choice(orchestration)}
+          <p className="text-xs text-muted-foreground">
+            <T>
+              Any process in this guest can read projects and threads, send messages and launch
+              threads on this desktop and its linked machines. New threads use approval-required
+              mode. Start a new guest session to use host-t3-code.
+            </T>
+          </p>
+        </div>
+      ) : null}
+      <p className="text-xs text-muted-foreground">
+        {grants === null ? (
+          <T>Host MCP unavailable</T>
+        ) : servers?.length ? (
+          <T>
+            Selections are saved for this environment. All processes in it can use selected MCP
+            tools, including writes.
+          </T>
+        ) : (
+          <T>
+            To share MCP, enable the gateway and sign in to an HTTP server in this desktop profile.
+          </T>
+        )}
+      </p>
+      {servers?.map(choice)}
+    </>
+  );
+}
+
+export function HostAccess({ runtimeId }: { runtimeId: string }) {
+  const gt = useGT();
+  const [runtime, setRuntime] = useState<DesktopDevcontainer | null>(null);
+  const [savedGithub, setSavedGithub] = useState<DesktopGithubAccess>(false);
+  const [choices, setChoices] = useState<readonly DesktopGrant[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(true);
+  const [revision, reload] = useState(0);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Read the desktop broker when opened, refreshed, or after a permission update.
+  useEffect(() => {
+    let current = true;
+    const bridge = window.desktopBridge;
+    void Promise.all([
+      bridge?.discoverDevcontainers?.().catch(() => []),
+      bridge?.listHostMcp?.().catch(() => null),
+      bridge?.listHostRoutes?.().catch(() => []),
+    ])
+      .then(([rows, grants, routes]) => {
+        if (!current) return;
+        setSavedGithub(routes?.find((route) => route.id === runtimeId)?.github ?? false);
+        setRuntime(rows?.find((row) => row.id === runtimeId) ?? null);
+        setChoices(grants ?? null);
+      })
+      .catch((cause) => {
+        if (current) setError(String(cause));
+      })
+      .finally(() => {
+        if (current) setBusy(false);
+      });
+    return () => {
+      current = false;
+    };
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- A refresh requests a new snapshot even when the runtime ID is unchanged.
+  }, [runtimeId, revision]);
+  async function update(action: () => Promise<boolean> | undefined) {
+    setBusy(true);
+    setError(null);
+    try {
+      if (!(await action())) setError(gt`Host access unavailable`);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+    reload((r) => r + 1);
+  }
+  const share = (next: readonly DesktopGrant[]) =>
+    void update(() => window.desktopBridge?.shareHostMcp?.(runtimeId, next));
+  return (
+    <div className="space-y-3 py-3 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <span className="min-w-0 break-all text-muted-foreground">
+          {runtime?.workspace} · {runtimeId.slice(0, 12)}
+        </span>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={busy}
+          onClick={() => {
+            setError(null);
+            setBusy(true);
+            reload((r) => r + 1);
+          }}
+        >
+          <T>Refresh</T>
+        </Button>
+      </div>
+      {error ? (
+        <p role="alert" className="break-words text-destructive">
+          {error}
+        </p>
+      ) : null}
+      {runtime ? (
+        <div className="space-y-2">
+          <McpChoices
+            grants={choices}
+            selected={runtime.shared ?? []}
+            disabled={busy}
+            change={share}
+          />
+          {runtime.shared
+            ?.filter((g) => !runtime.activeMcp?.some((a) => a.pin === g.pin))
+            .map((grant) => (
+              <div key={grant.pin} className="flex items-center gap-2 text-muted-foreground">
+                <span>host-{grant.name}</span>
+                <T>Saved · Not connected</T>
+                {!choices?.some((g) => g.pin === grant.pin) ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => share(runtime.shared?.filter((g) => g.pin !== grant.pin) ?? [])}
+                  >
+                    <T>Remove</T>
+                  </Button>
+                ) : null}
+              </div>
+            ))}
+        </div>
+      ) : (
+        <p>{busy ? <T>Waiting for the environment…</T> : gt`Host access unavailable`}</p>
+      )}
+      {runtime?.shared?.some((g) => g.name !== "t3-code") || (!runtime && !busy) ? (
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={busy}
+          onClick={() => share(runtime?.shared?.filter((g) => g.name === "t3-code") ?? [])}
+        >
+          {runtime ? <T>Revoke host MCP</T> : <T>Revoke host MCP and orchestration</T>}
+        </Button>
+      ) : null}
+      {(runtime ? !runtime.sandbox : savedGithub) && window.desktopBridge?.setHostGithub ? (
+        <div className="space-y-1">
+          <GithubAccess
+            value={runtime?.github ?? savedGithub}
+            owner={runtime?.githubOwner}
+            disabled={busy}
+            offline={!runtime?.running}
+            change={(enabled) =>
+              void update(() => window.desktopBridge?.setHostGithub?.(runtimeId, enabled))
+            }
+          />
+          {(runtime?.github ?? savedGithub) === true ? (
+            <p className="text-muted-foreground">
+              <T>
+                This container can read and retain your active GitHub token. Access is saved for
+                this container ID.
+              </T>
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+      {runtime?.ports?.length ? (
+        <div>
+          <p className="font-medium">
+            <T>Forwarded ports</T>
+          </p>
+          {runtime.ports.map((port) => (
+            <div key={port.remote} className="font-mono">
+              {port.remote} → 127.0.0.1:{port.local}
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function GithubAccess({
+  value,
+  owner,
+  disabled,
+  offline = false,
+  change,
+}: {
+  value: DesktopGithubAccess;
+  owner: string | undefined;
+  disabled: boolean;
+  offline?: boolean;
+  change: (access: DesktopGithubAccess) => void;
+}) {
+  if (!owner && typeof value !== "string")
+    return (
+      <label className="flex items-center gap-2">
+        <Checkbox
+          checked={value}
+          disabled={disabled || (offline && !value)}
+          onCheckedChange={change}
+        />
+        <T>Share host GitHub CLI access</T>
+      </label>
+    );
+  return (
+    <div className="space-y-1">
+      <label className="flex items-center gap-2">
+        GitHub
+        <select
+          className="rounded border border-border bg-background px-2 py-1"
+          disabled={disabled}
+          value={value === true ? "cli" : value === false ? "off" : "owner:" + value}
+          onChange={(event) => {
+            const mode = event.currentTarget.value;
+            change(mode === "cli" ? true : mode === "off" ? false : mode.slice(6));
+          }}
+        >
+          <option value="off">
+            <T>Disabled</T>
+          </option>
+          {typeof value === "string" && value !== owner ? (
+            <option disabled value={"owner:" + value}>
+              {value}
+            </option>
+          ) : null}
+          {owner ? (
+            <option value={"owner:" + owner} disabled={offline}>
+              <T>Restricted token</T> · {owner}
+            </option>
+          ) : null}
+          <option value="cli" disabled={offline}>
+            <T>Share host GitHub CLI access</T>
+          </option>
+        </select>
+      </label>
+      {typeof value === "string" ? (
+        <p className="text-muted-foreground">
+          <T>
+            This container can read and retain the token for all selected repositories. From the T3
+            Code checkout root on the host, run
+          </T>{" "}
+          <code>scripts/t3-github-token.sh {value}</code>
+        </p>
+      ) : null}
+    </div>
+  );
+}

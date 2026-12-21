@@ -109,6 +109,7 @@ function unwrapEnsureSshEnvironmentResult(result: unknown) {
 let cachedLocalEnvironmentEnabled: boolean | undefined;
 
 contextBridge.exposeInMainWorld("desktopBridge", {
+  disableTailscale: process.env.T3CODE_DISABLE_TAILSCALE === "1",
   connectConfig: __T3CODE_BUILD_CONNECT_CONFIG__,
   isCustomFrontend: () => ipcRenderer.sendSync(IpcChannels.IS_CUSTOM_FRONTEND_CHANNEL) === true,
   restoreBundledFrontend: () => ipcRenderer.invoke(IpcChannels.RESTORE_BUNDLED_FRONTEND_CHANNEL),
@@ -211,6 +212,21 @@ contextBridge.exposeInMainWorld("desktopBridge", {
       IpcChannels.SET_CONNECTION_CATALOG_CHANNEL,
       sshTunnelClaim === undefined ? catalog : { catalog, sshTunnelClaim },
     ),
+  ...(clientPlatform === "linux"
+    ? {
+        listHostRoutes: () => ipcRenderer.invoke(IpcChannels.LIST_HOST_ROUTES),
+        setHostGithub: (id, enabled) =>
+          ipcRenderer.invoke(IpcChannels.SET_HOST_GITHUB, { id, enabled }),
+        listHostMcp: () => ipcRenderer.invoke(IpcChannels.LIST_HOST_MCP),
+        shareHostMcp: (id, grants) =>
+          ipcRenderer.invoke(IpcChannels.SHARE_HOST_MCP, { id, grants }),
+        discoverDevcontainers: () => ipcRenderer.invoke(IpcChannels.DISCOVER_DEVCONTAINERS_CHANNEL),
+        openDevcontainerFolder: (folder) =>
+          ipcRenderer.invoke(IpcChannels.OPEN_DEVCONTAINER_FOLDER_CHANNEL, folder),
+        attachDevcontainer: (id, github = false) =>
+          ipcRenderer.invoke(IpcChannels.ATTACH_DEVCONTAINER_CHANNEL, { id, github }),
+      }
+    : {}),
   discoverSshHosts: () => ipcRenderer.invoke(IpcChannels.DISCOVER_SSH_HOSTS_CHANNEL),
   resolveSshHost: (alias) => ipcRenderer.invoke(IpcChannels.RESOLVE_SSH_HOST_CHANNEL, alias),
   ensureSshEnvironment: async (target, options) =>

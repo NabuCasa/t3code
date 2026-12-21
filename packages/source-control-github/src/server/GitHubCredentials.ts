@@ -157,10 +157,7 @@ export class GitHubCredentials extends Context.Service<
     /** The token saved in Settings for `host`, which outranks every other source. */
     readonly saved: (
       host: string,
-    ) => Effect.Effect<
-      Option.Option<GitHubCredential>,
-      GitHubHostDisabledError | GitHubNotSignedInError | SettingsSecretUnresolvedError
-    >;
+    ) => Effect.Effect<Option.Option<GitHubCredential>, GitHubCredentialUnavailableError>;
     readonly fingerprint: (host: string, token: string) => Effect.Effect<string>;
     readonly invalidate: (host: string) => Effect.Effect<void>;
   }
@@ -215,7 +212,7 @@ export const make = Effect.gen(function* () {
     process
       .run({
         operation: "GitHubCredentials.get",
-        command: "gh",
+        command: environment.T3CODE_GITHUB_OWNER ? environment.T3CODE_GH_WRAPPER_DIR + "/gh" : "gh",
         args: [
           "auth",
           "token",
@@ -363,6 +360,18 @@ export const make = Effect.gen(function* () {
     if (!isGitHubHost(host)) return yield* new GitHubNotSignedInError({ host });
     if ((yield* hostChoice(host))?.enabled === false) {
       return yield* new GitHubHostDisabledError({ host });
+    }
+    // Restricted guests must never fall through to saved tokens, GitHub Apps or cached accounts.
+    if (environment.T3CODE_GITHUB_OWNER) {
+      if (host !== "github.com" || !environment.T3CODE_GH_WRAPPER_DIR)
+        return yield* new GitHubNotSignedInError({ host });
+      const token = yield* fromGh(host, undefined);
+      return Option.some<GitHubCredential>({
+        host,
+        token: Redacted.make(token),
+        source: "gh",
+        fingerprint: yield* fingerprintOf(host, token),
+      });
     }
     const token = yield* savedToken(host);
     if (token === null) return Option.none<GitHubCredential>();

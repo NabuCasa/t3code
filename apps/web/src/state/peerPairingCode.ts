@@ -1,4 +1,5 @@
 import {
+  createDesktopLinkCommand,
   createMcpApprovalCodeCommand,
   createPeerPairingCodeCommand,
 } from "@t3tools/client-runtime/state/peerPairingCode";
@@ -13,6 +14,7 @@ import * as Result from "effect/Result";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 
+export const prepareDesktopLink = createDesktopLinkCommand(connectionAtomRuntime);
 const mintPairingCode = createPeerPairingCodeCommand(connectionAtomRuntime);
 const mintMcpApprovalCode = createMcpApprovalCodeCommand(connectionAtomRuntime);
 

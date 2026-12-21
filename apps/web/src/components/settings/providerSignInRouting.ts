@@ -2,6 +2,7 @@ import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { isLoopbackHost } from "@t3tools/shared/preview";
 
+import { providerCallbackIsLocal } from "./ProviderSettingsPanel.logic";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { environmentPresentations } from "../../state/presentation";
 import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
@@ -12,9 +13,7 @@ import { readPreparedConnection } from "../../state/session";
  * only for the forwarded API port, so the provider's callback port on the remote stays unreachable.
  */
 export const isLocalConnection = (connection: PreparedConnection | null) =>
-  connection !== null &&
-  connection.target._tag !== "SshConnectionTarget" &&
-  isLoopbackHost(new URL(connection.httpBaseUrl).hostname);
+  connection !== null && providerCallbackIsLocal(connection.target._tag, connection.httpBaseUrl);
 
 const isLocalEnvironment = (environmentId: EnvironmentId) =>
   isLocalConnection(readPreparedConnection(environmentId));

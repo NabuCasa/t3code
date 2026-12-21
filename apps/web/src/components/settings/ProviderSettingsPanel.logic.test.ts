@@ -10,6 +10,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildProviderEnvironmentOptions,
   buildProviderInstanceOverridePatch,
+  providerCallbackIsLocal,
   resolveRemoteOperateAccess,
   resolveSelectedProviderEnvironmentId,
 } from "./ProviderSettingsPanel.logic";
@@ -125,4 +126,12 @@ describe("buildProviderEnvironmentOptions", () => {
     // Implicit selection ignores pin order so pinning does not silently switch the active server.
     expect(resolveSelectedProviderEnvironmentId(ordered, null, null)).toBe(alpha);
   });
+});
+
+it("uses client sign-in for SSH and paired loopback forwards", () => {
+  const url = "http://127.0.0.1:12345";
+  expect(providerCallbackIsLocal("BearerConnectionTarget", url)).toBe(false);
+  expect(providerCallbackIsLocal("SshConnectionTarget", url)).toBe(false);
+  expect(providerCallbackIsLocal("PrimaryConnectionTarget", url)).toBe(true);
+  expect(providerCallbackIsLocal("PrimaryConnectionTarget", "https://remote.example")).toBe(false);
 });

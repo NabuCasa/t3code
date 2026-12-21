@@ -24,6 +24,11 @@ it("keeps a same-or-newer server and replaces an older or unidentified one", () 
   assert.isFalse(keepsRunningServer("", 42, "0.1.6"));
 });
 
+it("upgrades a same-version managed guest when the binary changes and preserves newer versions", () => {
+  assert.isFalse(keepsRunningServer(runtime({ serverVersion: "0.1.6" }), 42, "0.1.6", false));
+  assert.isTrue(keepsRunningServer(runtime({ serverVersion: "0.1.7" }), 42, "0.1.6", false));
+});
+
 it("treats a response cut off mid-body as not ready", async () => {
   const server = NodeHttp.createServer((_request, response) => {
     response.writeHead(200);

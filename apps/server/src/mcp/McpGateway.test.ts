@@ -1,9 +1,14 @@
 // oxlint-disable effecttsgo/node-builtin-import -- the upstream MCP server is a plain node:http server the gateway reaches over a real socket
+import * as NodeHttp2 from "node:http2";
+import * as NodeNet from "node:net";
+import * as NodeFSP from "node:fs/promises";
+import * as Shared from "./SharedMcp.ts";
 import * as NodeHttp from "node:http";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import {
   CommandId,
   EnvironmentId,
@@ -36,6 +41,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as McpClientOAuth from "./McpClientOAuth.ts";
 import * as McpGateway from "./McpGateway.ts";
 import * as McpGatewayHttp from "./McpGatewayHttp.ts";
+import * as SharedMcpHost from "./SharedMcpHost.ts";
 import type { McpThreadInvocationScope } from "./McpInvocationContext.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import { agentTools } from "./resolveAgentTools.ts";
@@ -64,6 +70,7 @@ const mockUpstream = Effect.acquireRelease(
         readonly heldClosed: Promise<void>;
         /** Resolves when a stalled call reached the upstream. */
         readonly stallArrived: Promise<void>;
+        readonly secondStall: Promise<void>;
         readonly releaseHeld: () => void;
         readonly close: () => void;
       }>((resolve) => {
@@ -72,6 +79,7 @@ const mockUpstream = Effect.acquireRelease(
         let held: NodeHttp.ServerResponse | undefined;
         let markClosed: () => void = () => undefined;
         const heldClosed = new Promise<void>((done) => (markClosed = done));
+        const secondStall = Promise.withResolvers<void>();
         let markStalled: () => void = () => undefined;
         const stallArrived = new Promise<void>((done) => (markStalled = done));
         const server = NodeHttp.createServer((request, response) => {
@@ -119,6 +127,10 @@ const mockUpstream = Effect.acquireRelease(
                 },
               );
             }
+            if (request.method === "DELETE") {
+              response.writeHead(204);
+              return response.end();
+            }
             const message = JSON.parse(body) as {
               id?: number;
               method: string;
@@ -133,6 +145,7 @@ const mockUpstream = Effect.acquireRelease(
               // Answers nothing until the caller goes away.
               held = response;
               markStalled();
+              markStalled = secondStall.resolve;
               response.on("close", () => markClosed());
               return;
             }
@@ -196,6 +209,7 @@ const mockUpstream = Effect.acquireRelease(
             refused,
             heldClosed,
             stallArrived,
+            secondStall: secondStall.promise,
             releaseHeld: () => held?.end(),
             close: () => {
               held?.destroy();
@@ -222,7 +236,7 @@ const scopeOf = (threadId: ThreadId, providerSessionId: string): McpThreadInvoca
 });
 
 /** Session bearers as the registry would resolve them. */
-const sessions = new Map<string, McpThreadInvocationScope>([
+const sessions = new Map<string, McpSessionRegistry.SessionScope>([
   ["session-a", scopeOf(threadA, "credential-a")],
   ["session-b", scopeOf(threadB, "credential-b")],
   // Still resolves, but thread A has since been given credential-a.
@@ -806,4 +820,359 @@ it.live("asks for a sign-in when a routed grant is lost, and recovers without a 
     assert.strictEqual(recovered.status, 200);
     assert.isFalse(yield* gateway.signInRequired(threadA, "logs"));
   }).pipe(Effect.scoped),
+);
+
+it.live("isolates host grants and upstream sessions across guest pipes", () =>
+  Effect.gen(function* () {
+    const { services, logs, upstream, gateway } = yield* setup;
+    const deps = Layer.succeedContext(services);
+    const hostFor = (transport: ResolvedMcpServer["transport"]) =>
+      Effect.all([SharedMcpHost.makeSharedHost, ServerSettings.ServerSettingsService]).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            deps,
+            registry,
+            FetchHttpClient.layer,
+            McpSignInNotices.layer.pipe(Layer.provide(deps)),
+            ServerSettings.ServerSettingsService.layerTest({
+              mcpGatewayEnabled: true,
+              mcpServers: { logs: { enabled: true, transport } },
+            }),
+          ),
+        ),
+      );
+    if (logs.transport.type !== "http") throw new Error("Expected HTTP fixture");
+    const [referenced] = yield* hostFor({
+      ...logs.transport,
+      headers: [{ name: "X-Key", value: "${HOST_KEY}", sensitive: false }],
+    });
+    assert.deepStrictEqual(yield* Effect.promise(referenced.list), []);
+    const dispose = vi.fn(async () => {});
+    const handler = vi.fn(async (request: Request) => new Response(new URL(request.url).pathname));
+    const [host, settings] = yield* hostFor(logs.transport).pipe(
+      Effect.provideService(SharedMcpHost.HostOrchestration, {
+        pin: "orchestration-v1:desktop",
+        open: () => ({ handler, dispose }),
+      }),
+    );
+    const choices = yield* Effect.promise(host.list);
+    const control = choices.find((g) => g.name === "t3-code")!;
+    assert.isDefined(control);
+    const invoke = (channel: Shared.Channel) =>
+      Effect.promise(() => channel.handle(new Request("http://localhost/mcp/up/t3-code")));
+    const ordinary = yield* Effect.promise(() =>
+      host.open(choices.filter((g) => g.name !== control.name)),
+    );
+    assert.strictEqual((yield* invoke(ordinary)).status, 403);
+    yield* Effect.promise(ordinary.dispose);
+    const stalePin = yield* Effect.promise(() =>
+      host.open([{ ...control, pin: "other" }]).then(
+        () => true,
+        () => false,
+      ),
+    );
+    assert.isFalse(stalePin);
+    const approved = yield* Effect.promise(() => host.open([control]));
+    const response = yield* invoke(approved);
+    assert.strictEqual(yield* Effect.promise(() => response.text()), "/mcp");
+    yield* Effect.promise(approved.dispose);
+    assert.strictEqual((yield* invoke(approved)).status, 403);
+    assert.strictEqual(handler.mock.calls.length, 1);
+    assert.strictEqual(dispose.mock.calls.length, 1);
+    const grants = choices.filter((g) => g.name !== control.name);
+    const stale = yield* Effect.promise(() =>
+      host.open([{ name: "logs", pin: "old-address" }]).then(
+        () => true,
+        () => false,
+      ),
+    );
+    assert.isFalse(stale);
+
+    const dir = yield* Effect.acquireRelease(
+      Effect.promise(() => NodeFSP.mkdtemp("/tmp/t3-mcp-")),
+      (path) => Effect.promise(() => NodeFSP.rm(path, { recursive: true, force: true })),
+    );
+    const connected = Promise.withResolvers<void>();
+    const disconnected = Promise.withResolvers<void>();
+    const changed = () => {
+      if (Shared.sharedNames().length) connected.resolve();
+      else disconnected.resolve();
+    };
+    for (const [name, service] of [
+      ["host", host],
+      ["guest", undefined],
+    ] as const) {
+      yield* Effect.acquireRelease(
+        Effect.promise(() => Shared.listenShared(dir + "/" + name, service, changed)),
+        (stop) => Effect.sync(stop),
+      );
+    }
+    yield* signIn({ ...logs, name: "ready" }).pipe(Effect.provide(services));
+    yield* settings.updateSettings({
+      mcpServers: {
+        logs: { enabled: true, transport: logs.transport },
+        ready: { enabled: true, transport: logs.transport },
+      },
+    });
+    const pipeGrants = yield* Effect.promise(host.list);
+    const pipe = yield* Effect.acquireRelease(
+      Effect.promise(
+        () =>
+          new Promise<NodeNet.Socket>((ready, reject) => {
+            const socket = NodeNet.connect(dir + "/host");
+            socket.on("error", reject);
+            socket.write(JSON.stringify({ grants: pipeGrants, id: "test-pipe" }) + "\n");
+            socket.once("data", (chunk) => {
+              socket.pause();
+              socket.unshift(chunk.subarray(3));
+              const guest = NodeNet.connect(dir + "/guest");
+              socket.once("close", () => guest.destroy());
+              guest.on("error", () => socket.destroy());
+              socket.pipe(guest);
+              guest.pipe(socket);
+              ready(socket);
+            });
+          }),
+      ),
+      (socket) =>
+        Effect.sync(() => {
+          socket.destroy();
+        }),
+    );
+    const ack = yield* Effect.promise(
+      () =>
+        new Promise<string>((resolve, reject) => {
+          const socket = NodeNet.connect(dir + "/host");
+          socket.on("error", reject);
+          socket.write(JSON.stringify({ waitFor: "test-pipe" }) + "\n");
+          socket.once("data", (chunk) => {
+            socket.destroy();
+            resolve(chunk.toString());
+          });
+        }),
+    );
+    assert.strictEqual(ack, "ready\n");
+    yield* Effect.promise(() => connected.promise);
+    assert.deepStrictEqual(Shared.sharedNames(), ["t3-code", "logs", "ready"]);
+    // A second desktop's automatic reconnect must not displace the first one.
+    const takeover = yield* Effect.promise(
+      () =>
+        new Promise<boolean>((resolve, reject) => {
+          const socket = NodeNet.connect(dir + "/guest");
+          socket.once("error", reject);
+          socket.once("connect", () => {
+            const second = NodeHttp2.performServerHandshake(socket);
+            let offered = false;
+            second.on("error", reject);
+            second.on("stream", (stream, headers) => {
+              if (headers[":path"] === "/names") {
+                offered = true;
+                stream.end(JSON.stringify({ identity: "a".repeat(64), names: ["t3-code"] }));
+              } else {
+                resolve(true);
+                second.destroy();
+              }
+            });
+            second.once("close", () =>
+              offered ? resolve(false) : reject(new Error("No handshake")),
+            );
+          });
+        }),
+    );
+    assert.isFalse(takeover);
+    assert.deepStrictEqual(Shared.sharedNames(), ["t3-code", "logs", "ready"]);
+    const advertised = Shared.withSharedServers(agentTools([], []), {
+      endpoint: "http://localhost/mcp",
+      authorizationHeader: "Bearer session-a",
+    });
+    assert.isTrue(advertised.servers.some((server) => server.name === "host-t3-code"));
+    const pathFor = (name: string) => {
+      const transport = advertised.servers.find(
+        (server) => server.name === "host-" + name,
+      )?.transport;
+      if (transport?.type !== "http") throw new Error("Expected an HTTP server");
+      return new URL(transport.url).pathname;
+    };
+    assert.strictEqual(pathFor("logs"), "/mcp/up/~" + host.identity + ".logs");
+    const guest = yield* handlerFor(services, { enabled: false, servers: [] });
+    const unauthorized = yield* call(guest.handler, pathFor("logs"), {
+      bearer: "invalid",
+      body: rpc("initialize"),
+    });
+    assert.strictEqual(unauthorized.status, 401);
+    const attach = (threadId: ThreadId, credentialId: string) =>
+      gateway.route({
+        enabled: false,
+        shared: true,
+        threadId,
+        credentialId,
+        providerInstanceId: claude,
+        endpoint: "http://localhost/mcp",
+        authorizationHeader: "",
+        tools: agentTools([], []),
+      });
+    yield* attach(threadA, "credential-a");
+    yield* attach(threadB, "credential-b");
+    for (const path of ["/mcp/up/~t3-code", "/mcp/up/~" + "a".repeat(64) + ".t3-code"]) {
+      const wrong = yield* call(guest.handler, path, { bearer: "session-a" });
+      assert.strictEqual(wrong.status, 404);
+    }
+    const forwarded = yield* call(guest.handler, pathFor("t3-code"), { bearer: "session-a" });
+    assert.strictEqual(yield* Effect.promise(() => forwarded.text()), "/mcp");
+    const denied = yield* call(guest.handler, "/mcp/up/~other", {
+      bearer: "session-a",
+      body: rpc("initialize"),
+    });
+    assert.strictEqual(denied.status, 404);
+    assert.deepStrictEqual(upstream.hits, []);
+    yield* attach(threadA, "upload");
+    sessions.set("upload", scopeOf(threadA, "upload"));
+    const upload = yield* call(guest.handler, pathFor("logs"), {
+      bearer: "upload",
+      body: new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            sessions.delete("upload");
+            controller.enqueue(new TextEncoder().encode(rpc("initialize")));
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 },
+      ),
+    });
+    assert.strictEqual(upload.status, 401);
+    assert.deepStrictEqual(upstream.hits, []);
+    yield* attach(threadA, "stream");
+    sessions.set("stream", scopeOf(threadA, "stream"));
+    const viaPipe = yield* call(guest.handler, pathFor("logs"), {
+      bearer: "stream",
+      body: rpc("initialize"),
+    });
+    assert.strictEqual(viaPipe.status, 200);
+    assert.strictEqual(viaPipe.headers.get("mcp-session-id"), "upstream-session");
+    // Control paths also happen to be valid server names.
+    const ready = yield* call(guest.handler, pathFor("ready"), { bearer: "stream" });
+    assert.strictEqual(ready.headers.get("mcp-session-id"), "upstream-session");
+    yield* Effect.promise(() => ready.text());
+    const deleted = yield* Effect.promise(() =>
+      guest.handler(
+        new Request("http://t3.local" + pathFor("ready"), {
+          method: "DELETE",
+          headers: { authorization: "Bearer stream", "mcp-session-id": "upstream-session" },
+        }),
+      ),
+    );
+    assert.strictEqual(deleted.status, 204);
+    assert.isNull(deleted.body);
+    const held = yield* call(guest.handler, pathFor("logs"), {
+      bearer: "stream",
+      body: rpc("tools/call", 3, { name: "slow" }),
+      headers: { "mcp-session-id": "upstream-session" },
+    });
+    const first = yield* Effect.promise(() => held.body!.getReader().read());
+    assert.isFalse(first.done);
+    const stalled = yield* call(guest.handler, pathFor("logs"), {
+      bearer: "stream",
+      body: rpc("tools/call", 4, { name: "stall" }),
+      headers: { "mcp-session-id": "upstream-session" },
+    }).pipe(Effect.forkChild);
+    yield* Effect.promise(() => upstream.stallArrived);
+    yield* gateway.revokeCredential("stream");
+    const detached = yield* call(guest.handler, pathFor("logs"), { bearer: "stream" });
+    assert.strictEqual(detached.status, 401);
+    sessions.delete("stream");
+    assert.isFalse((yield* Fiber.join(stalled)).ok);
+    yield* Effect.promise(() => upstream.heldClosed);
+    const unaffected = yield* call(guest.handler, pathFor("logs"), {
+      bearer: "session-b",
+      body: rpc("initialize"),
+    });
+    assert.strictEqual(unaffected.status, 200);
+    yield* Effect.promise(() => unaffected.text());
+    const interrupted = yield* call(guest.handler, pathFor("logs"), {
+      bearer: "session-b",
+      body: rpc("tools/call", 5, { name: "stall" }),
+      headers: { "mcp-session-id": "upstream-session" },
+    }).pipe(Effect.forkChild);
+    yield* Effect.promise(() => upstream.secondStall);
+    pipe.destroy();
+    yield* Effect.promise(() => disconnected.promise);
+    assert.isFalse((yield* Fiber.join(interrupted)).ok);
+    assert.deepStrictEqual(Shared.sharedNames(), []);
+    assert.deepStrictEqual(
+      grants.map((g) => g.name),
+      ["logs"],
+    );
+    const open = () =>
+      Effect.acquireRelease(
+        Effect.promise(() => host.open(grants)),
+        (channel) => Effect.promise(channel.dispose),
+      );
+    const a = yield* open();
+    const b = yield* open();
+    yield* settings.updateSettings({
+      mcpServers: {
+        logs: { enabled: true, transport: logs.transport },
+        unrelated: { enabled: true, transport: logs.transport },
+      },
+    });
+    const oauth = Context.get(services, McpClientOAuth.McpClientOAuth);
+    const signIns: { holdsToken: typeof oauth.holdsToken } = oauth;
+    using reads = vi.spyOn(signIns, "holdsToken");
+    const init = yield* call(a.handle, "/mcp/up/logs", {
+      bearer: "guest",
+      body: rpc("initialize"),
+    });
+    assert.strictEqual(init.status, 200);
+    assert.deepStrictEqual(
+      reads.mock.calls.map(([server]) => server.name),
+      ["logs", "logs"],
+    );
+    reads.mockRestore();
+    const headers = { "mcp-session-id": "upstream-session" };
+    for (const [channel, bearer, status] of [
+      [a, "guest", 200],
+      [a, "other", 404],
+      [b, "guest", 404],
+    ] as const) {
+      const result = yield* call(channel.handle, "/mcp/up/logs", {
+        bearer,
+        headers,
+        body: rpc("tools/list"),
+      });
+      assert.strictEqual(result.status, status);
+    }
+    yield* settings.updateSettings({
+      mcpServers: {
+        logs: {
+          enabled: true,
+          transport: {
+            ...logs.transport,
+            headers: [{ name: "X-Team", value: "updated", sensitive: false }],
+          },
+        },
+      },
+    });
+    for (const bearer of ["guest", "new-guest"]) {
+      const refreshed = yield* call(a.handle, "/mcp/up/logs", { bearer, body: rpc("initialize") });
+      assert.strictEqual(refreshed.status, 200);
+      assert.strictEqual(upstream.hits.at(-1)?.headers["x-team"], "updated");
+    }
+    const rotation = yield* open();
+    const request = Effect.fnUntraced(function* (index: number, resume = false) {
+      const response = yield* call(rotation.handle, "/mcp/up/logs", {
+        bearer: "rotation-" + index,
+        ...(resume ? { headers, body: rpc("tools/list") } : {}),
+      });
+      yield* Effect.promise(() => response.text());
+      return response.status;
+    });
+    for (let i = 0; i < 256; i++) assert.strictEqual(yield* request(i), 200);
+    // Touch the oldest session at capacity. The next insert should evict only its neighbor.
+    assert.strictEqual(yield* request(0, true), 200);
+    assert.strictEqual(yield* request(256), 200);
+    assert.strictEqual(yield* request(0, true), 200);
+    assert.strictEqual(yield* request(1, true), 404);
+    assert.isTrue(upstream.hits.length > 0);
+  }),
 );

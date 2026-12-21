@@ -1,5 +1,9 @@
 import { type RemoteOpenTarget } from "@t3tools/contracts";
-import { isLocalLoopbackHost, isTailnetHost } from "@t3tools/shared/hostClassification";
+import {
+  isLocalLoopbackHost,
+  isSharedAddressSpaceHost,
+  isTailnetHost,
+} from "@t3tools/shared/hostClassification";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import { readTailscaleSshEnabled, readTailscaleStatus } from "@t3tools/tailscale";
@@ -60,10 +64,13 @@ export const make = Effect.gen(function* () {
   const discoverTargets = Effect.gen(function* () {
     const username = yield* HostProcess.Username;
 
-    const tailscaleStatus = yield* readTailscaleStatus.pipe(
-      Effect.orElseSucceed(() => null),
-      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-    );
+    const noTailnet = (yield* HostProcess.Environment).T3CODE_DISABLE_TAILSCALE === "1";
+    const tailscaleStatus = noTailnet
+      ? null
+      : yield* readTailscaleStatus.pipe(
+          Effect.orElseSucceed(() => null),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
     const magicDnsName =
       tailscaleStatus?.running === false ? null : (tailscaleStatus?.magicDnsName ?? null);
     const hostAddresses = [...(yield* yield* HostProcess.Addresses)];
@@ -100,6 +107,7 @@ export const make = Effect.gen(function* () {
         !isLocalLoopbackHost(address) &&
         !IPV6_LINK_LOCAL.test(address) &&
         !tailnetAddresses.has(address) &&
+        !(noTailnet && isSharedAddressSpaceHost(address)) &&
         !tunnelAddresses.has(address),
     );
     if (!(yield* sshdListensOnAny(lanAddresses))) return targets;

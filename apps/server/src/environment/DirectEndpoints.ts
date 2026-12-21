@@ -21,6 +21,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   formatHostForUrl,
   isTailnetHost,
+  isSharedAddressSpaceHost,
   isWildcardHost,
 } from "@t3tools/shared/hostClassification";
 
@@ -175,6 +176,7 @@ export const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const httpClient = yield* HttpClient.HttpClient;
+  const noTailnet = (yield* HostProcess.Environment).T3CODE_DISABLE_TAILSCALE === "1";
   const platform = yield* HostProcess.Platform;
   const fileSystem = yield* FileSystem.FileSystem;
   const networkInterfaces = yield* HostProcess.NetworkInterfaces;
@@ -217,6 +219,12 @@ export const make = Effect.gen(function* () {
       latestBoundCapture !== null && captureSeq < latestBoundCapture.seq
         ? latestBoundCapture.endpoints
         : (latestBoundCapture = { seq: captureSeq, endpoints: bound }).endpoints;
+    if (noTailnet)
+      return endpoints.filter(
+        (endpoint) =>
+          endpoint.kind !== "tailnet" &&
+          !isSharedAddressSpaceHost(new URL(endpoint.httpBaseUrl).hostname),
+      );
     return Option.isSome(servedUrl)
       ? [...endpoints, { kind: "tailnet" as const, httpBaseUrl: servedUrl.value }]
       : endpoints;
@@ -224,7 +232,7 @@ export const make = Effect.gen(function* () {
 
   const resolve = Effect.gen(function* () {
     // Serve setup can fail without stopping startup; advertise only after it answers as this server.
-    if (config.tailscaleServeEnabled) {
+    if (!noTailnet && config.tailscaleServeEnabled) {
       const servedUrl = yield* readTailscaleStatus.pipe(
         Effect.map((status) => status.magicDnsName),
         Effect.flatMap((magicDnsName) => {

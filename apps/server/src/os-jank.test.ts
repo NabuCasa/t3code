@@ -130,3 +130,26 @@ it.effect("adds a directory an installer wrote to the registry after launch", ()
     assert.deepEqual(env, { PATH: `C:\\Tools;C:\\Windows;${installed}` });
   }),
 );
+
+it.effect("keeps the devcontainer gh wrapper ahead of login-shell tools on every refresh", () =>
+  Effect.gen(function* () {
+    const bin = "/home/test/.t3/ssh-launch/devcontainer/bin";
+    const env: NodeJS.ProcessEnv = {
+      SHELL: "/bin/bash",
+      PATH: bin + ":/usr/bin",
+      T3CODE_GH_WRAPPER_DIR: bin,
+    };
+    const hydrate = fixPath().pipe(
+      Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provideService(HostProcess.Environment, env),
+      Effect.provideService(
+        PosixShellProbeExecFile,
+        () => "__T3CODE_ENV_PATH_START__\n/usr/local/bin:/usr/bin\n__T3CODE_ENV_PATH_END__\n",
+      ),
+      Effect.provide(NodeServices.layer),
+    );
+    yield* hydrate;
+    yield* hydrate;
+    assert.equal(env.PATH, bin + ":/usr/local/bin:/usr/bin");
+  }),
+);

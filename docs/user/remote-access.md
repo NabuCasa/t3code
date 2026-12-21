@@ -62,6 +62,45 @@ On web and desktop with 2+ connected machines, enable **Settings → Environment
 
 T3 Code learns which machines stay online. A machine that is online less than 22 hours on most days, such as a laptop, counts as often offline after two days of use. While another machine is connected or connecting, mobile loads without waiting for it and does not report it as failing to connect. Load balancing picks it only when no other machine can take the thread, also while it is online. There is no setting.
 
+## Open a devcontainer
+
+In T3 Desktop, go to **Settings → Environments → Add environment → Devcontainer**. Choose an existing container or select **Open folder…** and pick a checkout. If there is no matching container, T3 asks before running the Dev Container CLI. Review the repository first because its configuration can run commands on the host. T3 supports both `.devcontainer/devcontainer.json` and `.devcontainer.json`.
+
+Check the folder, user and container ID. Choose **Attach** or **Start and attach**. T3 reuses existing containers without rebuilding them. It installs its matching runtime under the container user’s `~/.t3`, starts or reuses the backend, adds the workspace and pairs the desktop over loopback. Open the project under that environment for its files, terminal, agents and MCP gateway.
+
+- **Requirements**. Docker must be on the desktop app’s PATH. Creation also requires the Dev Container CLI. Use a Linux container with a `devcontainer.local_folder` label matching a bind mount, a POSIX shell and Perl with `IO::Socket::INET`, `IO::Socket::UNIX` and `IO::Select`. T3 uses the last configured remote user or falls back to the container user.
+- **Application ports**. T3 uses the local TCP entries in the container metadata’s `forwardPorts`. It skips ignored ports. If a port is busy it chooses another loopback port unless `requireLocalPort` is set. Reopen the devcontainer list to see current mappings. Existing external forwards can occupy a requested port.
+- **Restricted GitHub token (Linux)**. Install `secret-tool` on the desktop and run `scripts/t3-github-token.sh OWNER` in a host terminal. Follow the printed GitHub link, select only the repositories you need and enter the fine-grained token at the hidden prompt. The link requests write access to Contents, Pull requests and Actions. Leave account, organization, administration and workflow-file permissions unset. The helper checks the token format only. GitHub enforces its actual grants and any required organization approval.
+  - For a github.com HTTPS or SSH origin, choose **Restricted token** beside the detected owner during attachment or under **Host access**. Changing modes may restart the managed guest server. Start a fresh terminal and agent session. Install Git, Perl and `gh` in the container. T3 checks the host checkout’s origin before each lookup. A missing key or changed owner blocks access. Re-run the helper to rotate the key or use `--remove OWNER` to clear it. Revoke old tokens on GitHub.
+  - The managed server uses the broker for GitHub requests. Its children get a GitHub CLI wrapper and HTTPS Git helper. Restricted mode disables SSH and global/system Git configuration for those processes. Set commit identity locally if necessary. Any process with socket access can retain this token and use it across **all** selected repositories for the owner. This setting cannot isolate other credentials already present in the container, separate providers, or host tools available via orchestration.
+- **Host GitHub CLI**. To opt in, select **Share host GitHub CLI access** before attaching. Install `gh` in the container and sign in to GitHub CLI on the host. T3’s server puts a wrapper on its PATH that requests the active github.com token on demand. If the desktop inherits a different `GH_TOKEN` or `GITHUB_TOKEN` from the host, sharing fails until you remove the override or match the saved CLI login’s token. Explicit guest tokens and named CLI accounts take precedence. With enterprise logins or non-GitHub.com remotes, use an explicit `--hostname github.com` for commands such as `gh api` that should use host sharing. Any process in the trusted container with access to the socket can read and retain that token. Only grant access to trusted containers. The encrypted desktop catalog remembers the full Docker ID. Open **Host access** on the environment node and uncheck the box to stop sharing. Revoke any retained token separately. Recreated containers require fresh approval.
+- **Recovery**. Desktop restores saved forwards and restarts the backend when it reconnects after a container restart. A stopped container stays stopped until you start it. Removing the environment closes its listeners and leaves the container and its files intact. Revoke sessions under **Settings → Sharing & access**.
+
+## Use desktop orchestration from a guest
+
+In the pilot desktop, open **Settings → Environments**, select the guest, then check **Host access → Share host orchestration**. You can also select it when attaching. The choice is off by default and saved for that runtime and desktop environment. It works independently of GitHub sharing and the Labs MCP gateway.
+
+Start a new agent session on the native guest server. Ask it to use **host-t3-code** to list the desktop’s linked environments, then use the desired environment ID to list projects or launch a thread. The guest’s own T3 tools still target the guest. Each desktop profile has its own links. Link the destination to the pilot first if it only appears in another desktop profile.
+
+Only enable this on trusted guests. Any process there can use the connection to list and read projects and threads, list providers, wait for replies, send messages and launch threads. Calls are capped at `approval-required` and subject to the destination’s permissions. Unchecking the box disconnects access. Work already started can continue.
+
+## Share desktop MCP access with a guest
+
+The Linux pilot supports existing devcontainers and running local Docker Sandboxes with static MCP configuration. For a new sandbox, use `sbx create --static-mcp none` with your usual agent and workspace options. Start it before opening the list. The desktop skips stopped sandboxes and ones configured for dynamic MCP discovery.
+
+1. In the desktop’s local environment, enable the MCP gateway in Labs. Configure and sign in to the HTTP MCP server in this desktop profile. The pilot has its own profile. It cannot see sign-ins from a separate installation.
+2. Open **Settings → Environments → Add environment → Devcontainer**. Check the runtime ID. Sandboxes have an **sbx** prefix. **Attach** installs the matching guest build and can restart the managed T3 backend. If a newer or independently started server lacks guest MCP support, stop that server and reattach with a compatible desktop build. T3 leaves the container, checkout and existing project files in place.
+3. Select the desired **host-** servers before attaching, or click the saved node in **Settings → Environments** and expand **Host access** beside **Routes** and **Permissions**. Changes on the saved node apply immediately. Devcontainers also show GitHub access and current port mappings here. Start a new agent session in the guest environment. The agent sees names such as `host-grafana`. The host controls the upstream destination, sign-in and refresh. No host OAuth token is installed in the guest.
+4. Uncheck a server or select **Revoke host MCP** to disconnect it. Changing the selection reconnects that guest’s pipe and interrupts its active MCP calls. The encrypted desktop catalog remembers the selected names and address fingerprints. On restart, T3 reconnects only to the same runtime ID and matching server addresses. Missing sign-ins remain saved and retry every 30 seconds. A recreated environment or changed server URL needs a new approval. Removing the environment clears its saved access.
+
+Only one desktop can share tools with a guest at a time. To switch desktops, clear the old desktop’s Host access selections before enabling the new one. Start a new agent session after switching. Older tool URLs cannot follow the new desktop. When upgrading from a build without desktop identity checks, update both the desktop and the guest T3 server before sharing tools.
+
+Treat every process in the guest as trusted with all of the selected server’s tools, including writes. Revocation cannot undo completed actions or erase returned data. MCP approval is independent of GitHub CLI access. Only global, enabled, signed-in HTTP servers with literal URLs, headers and OAuth settings and names of at most 43 characters are eligible. The prefix reserves five characters. Avoid collisions with a guest’s own server names.
+
+### Build the Linux pilot guest
+
+Build the desktop and web client and the host server bundle from the same checkout. On Linux x64, run `vp run build:exe` in `apps/server` with the repository’s pinned executable build version of Node. From the repository root run `bash scripts/package-guest.sh` after the desktop build. It uses curl, tar, gzip, sha256sum and patchelf to combine the custom executable with the matching release dependencies. Include `apps/desktop/dist-electron/guest.tar.gz` beside the desktop entry point in either `resources/app.asar` or the pilot’s loose `resources/app` directory. The guest needs glibc, tar, gzip and sha256sum in addition to Perl. Each build is installed under a separate content hash in the guest’s `~/.t3/runtime/pilot` directory.
+
 ## Desktop-managed SSH
 
 In the desktop app, open **Settings → Environments → Add environment → SSH** and enter a host or SSH alias (e.g. `user@example.com`). T3 Code downloads its runtime to `~/.t3/runtime` on the Linux or Apple Silicon macOS host, starts or reuses a server, and manages port forwarding automatically.
@@ -101,6 +140,14 @@ Link two T3 Code machines so agents on one can launch, message, delegate to, and
 
 - **Access boundary**: Agents never get more permissions on the target than the link's access level or their own thread mode. Below Full access, linked agents can only modify threads they started and skip project setup scripts.
 - **Delegation**: Agents can target a linked machine with `delegate_task`, or ask you to link an unlinked machine via an in-thread approval card.
+
+On the desktop, open **Environments → Add environment → Remote link**. Pair with an HTTPS address or the local end of a stable SSH tunnel. Select **Allow desktop agents and trusted containers to work here with approval** to create a supervised link in the same step. Only grant **Host access** to containers you trust with desktop orchestration. The desktop retains the link credential. Removing the outgoing link stops agent access through it without removing the desktop connection.
+
+The tunnel must be available at the same local address after restart. This option does not create an SSH tunnel or allow plain HTTP over the LAN. If the remote session cannot issue a link code, the desktop connection stays saved and the app reports that agent access was not added.
+
+This fork defaults to `T3CODE_DISABLE_TAILSCALE=1` at desktop startup. The desktop and its managed guest servers skip Tailscale discovery and Serve. Automatic routing also excludes shared IPv4 space (100.64.0.0/10), which can include other VPNs. This setting leaves sandbox networking alone. It does not change OS routes or prevent arbitrary hostnames from resolving through a VPN.
+
+For a peer behind a desktop SSH tunnel, link its loopback address on the desktop. Pairing the UI alone gives no agent link. A guest with host orchestration enabled should use `host-t3-code` to list the desktop’s links and launch threads on the same server.
 
 ### Read a linked machine's threads
 

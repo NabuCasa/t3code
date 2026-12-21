@@ -195,6 +195,17 @@ describe("RemoteOpenTargets", () => {
     }),
   );
 
+  it.effect("skips Tailscale SSH when disabled for a managed guest", () =>
+    Effect.gen(function* () {
+      const targets = yield* resolveTargets({
+        sshd: { ipv4: false, ipv6: false },
+        tailscale: TAILSCALE_SSH,
+        hostname: "bb-1",
+        username: "t3-user",
+      }).pipe(Effect.provideService(HostProcess.Environment, { T3CODE_DISABLE_TAILSCALE: "1" }));
+      expect(targets).toEqual([]);
+    }),
+  );
   it.effect("drops the tailnet name after `tailscale down` while sshd listens", () =>
     Effect.gen(function* () {
       const targets = yield* resolveTargets({

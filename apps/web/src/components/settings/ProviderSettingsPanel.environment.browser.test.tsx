@@ -27,6 +27,9 @@ const state = vi.hoisted(() => ({
   readEnvironmentIds: [] as string[],
   updateEnvironmentIds: [] as string[],
   mutationEnvironmentIds: [] as string[],
+  completeAuth: vi.fn(),
+  cancelAuth: vi.fn(),
+  startAuth: vi.fn(),
   refresh: vi.fn(),
   updateProvider: vi.fn(),
   uninstall: vi.fn(),
@@ -47,6 +50,9 @@ vi.mock(import("../../state/server"), async (original) => {
   const providerAuth = Atom.make(null);
   state.providerAuthQuery = providerAuth;
   const commandLabels = {
+    completeProviderAuth: "complete",
+    cancelProviderAuth: "cancel",
+    startProviderAuth: "start",
     refreshProviders: "refresh",
     updateProvider: "update",
     uninstallAcpRegistryManagedBinary: "uninstall",
@@ -74,6 +80,9 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
   ...(await original()),
   useAtomCommand: ((command: { label?: string }) =>
     ({
+      complete: state.completeAuth,
+      cancel: state.cancelAuth,
+      start: state.startAuth,
       refresh: state.refresh,
       update: state.updateProvider,
       uninstall: state.uninstall,
@@ -94,6 +103,9 @@ vi.mock(import("../../state/query"), async (original) => ({
     data: query === state.providerAuthQuery ? state.providerAuth : null,
     error: null,
     isPending: false,
+    completeAuth: vi.fn(),
+    cancelAuth: vi.fn(),
+    startAuth: vi.fn(),
     refresh: vi.fn(),
   })) as never,
 }));
@@ -170,6 +182,7 @@ vi.mock(import("../ProviderUpdatesAction"), async (original) => ({
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { providerManualRefreshStampAtom } from "../../state/server";
+import { ProviderAuthenticationSection } from "./ProviderAuthenticationSection";
 import { EnvironmentProviderSettings } from "./ProviderSettingsPanel";
 
 const environmentId = EnvironmentId.make("remote-device");
@@ -483,5 +496,74 @@ describe("EnvironmentProviderSettings instance removal", () => {
         () => appAtomRegistry.get(providerManualRefreshStampAtom(environmentId))?.serverCheckedAt,
       )
       .toBe(concurrentCheckedAt);
+  });
+});
+
+describe("Claude sign-in on a paired machine", () => {
+  const instanceId = ProviderInstanceId.make("claudeAgent");
+  async function show(acceptsCallback: boolean) {
+    await setup();
+    for (const command of [state.completeAuth, state.cancelAuth, state.startAuth])
+      command.mockReset().mockResolvedValue(AsyncResult.success({}));
+    state.providerAuth = {
+      instanceId,
+      phase: "waiting",
+      flowId: "flow",
+      authorizationUrl: null,
+      expiresAt: null,
+      message: null,
+      interaction: {
+        type: "browser",
+        id: "browser",
+        requiresConsent: false,
+        acceptsCallback,
+        url: "https://claude.ai/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A40123%2Fcallback&state=s",
+      },
+    };
+    return render(
+      <RegistryContext.Provider value={appAtomRegistry}>
+        <ProviderAuthenticationSection
+          environmentId={environmentId}
+          environmentLabel="Remote"
+          instanceId={instanceId}
+          readOnly={false}
+          provider={{
+            ...provider(),
+            instanceId,
+            driver: ProviderDriverKind.make("claudeAgent"),
+            auth: { status: "unauthenticated" },
+          }}
+        />
+      </RegistryContext.Provider>,
+    );
+  }
+  it("accepts the current redirect in a masked field and rejects a different sign-in", async () => {
+    await using _screen = await show(true);
+    const box = page.getByLabelText(/If the final localhost page/);
+    await expect.element(box).toHaveAttribute("type", "password");
+    const submit = page.getByRole("button", { name: "Continue" });
+    await userEvent.fill(box, "http://localhost:40123/callback?code=test&state=other");
+    await userEvent.click(submit);
+    expect(state.completeAuth).not.toHaveBeenCalled();
+    await userEvent.fill(box, "localhost:40123/callback?code=test&state=s");
+    await userEvent.click(submit);
+    expect(state.completeAuth).toHaveBeenCalledWith({
+      environmentId,
+      input: { instanceId, flowId: "flow", callbackUrl: "test#s" },
+    });
+  });
+  it("restarts a listener-only sign-in in client mode on older servers", async () => {
+    await using _screen = await show(false);
+    await userEvent.click(page.getByRole("button", { name: "Retry sign-in" }));
+    expect(state.cancelAuth).toHaveBeenCalledWith({
+      environmentId,
+      input: { instanceId, flowId: "flow" },
+    });
+    await vi.waitFor(() =>
+      expect(state.startAuth).toHaveBeenCalledWith({
+        environmentId,
+        input: { instanceId, callbackMode: "client" },
+      }),
+    );
   });
 });

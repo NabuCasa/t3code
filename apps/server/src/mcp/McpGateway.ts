@@ -26,6 +26,9 @@ export interface McpGatewayUpstream {
   readonly transport: McpHttpTransport;
 }
 
+export type GatewayScope = {
+  readonly thread: Pick<McpThreadInvocationScope["thread"], "threadId" | "providerSessionId">;
+};
 interface ThreadBinding {
   /** The provider session credential the routed URLs were issued with. */
   readonly credentialId: string;
@@ -39,11 +42,13 @@ interface ThreadBinding {
   /** Routed servers T3 holds no usable grant for, as the relay last found. */
   readonly signInRequired: Set<string>;
   /** Done once the binding is replaced or revoked; open relays end with it. */
+  readonly shared: AbortController | undefined;
   readonly revoked: Deferred.Deferred<void>;
 }
 
 export interface McpGatewayRouteInput {
   readonly enabled: boolean;
+  readonly shared?: boolean;
   readonly providerInstanceId: ProviderInstanceId;
   readonly threadId: ThreadId;
   readonly credentialId: string;
@@ -81,8 +86,9 @@ export class McpGateway extends Context.Service<
       name: string,
     ) => Effect.Effect<McpGatewayUpstream | undefined>;
     /** The route a session credential holds to a server; undefined refuses the request. */
+    readonly sharedLifetime: (scope: GatewayScope) => Effect.Effect<AbortSignal | undefined>;
     readonly upstream: (
-      scope: McpThreadInvocationScope,
+      scope: GatewayScope,
       name: string,
     ) => Effect.Effect<McpGatewayRoute | undefined>;
     /** Whether the thread's routed server waits on a T3 sign-in. */
@@ -132,6 +138,10 @@ const make = Effect.gen(function* () {
     });
   });
 
+  const endBinding = Effect.fn("McpGateway.endBinding")(function* (binding: ThreadBinding) {
+    binding.shared?.abort();
+    yield* Deferred.succeed(binding.revoked, undefined);
+  });
   /** Removes bindings matching `drop` and ends their relays. */
   const removeWhere = (drop: (threadId: ThreadId, binding: ThreadBinding) => boolean) =>
     Ref.modify(bindings, (map) => {
@@ -145,21 +155,21 @@ const make = Effect.gen(function* () {
       return [removed, removed.length === 0 ? map : next] as const;
     }).pipe(
       Effect.flatMap((removed) =>
-        Effect.forEach(removed, (binding) => Deferred.succeed(binding.revoked, undefined), {
+        Effect.forEach(removed, endBinding, {
           discard: true,
         }),
       ),
     );
 
   const route = Effect.fn("McpGateway.route")(function* (input: McpGatewayRouteInput) {
-    if (!input.enabled) {
+    if (!input.enabled && !input.shared) {
       yield* removeWhere((threadId) => threadId === input.threadId);
       return input.tools;
     }
     const candidates = new Map<string, McpGatewayUpstream>();
     const routed = new Set<string>();
     const servers: Array<ResolvedMcpServer> = [];
-    for (const server of input.tools.servers) {
+    for (const server of input.enabled ? input.tools.servers : []) {
       const upstream = asUpstream(server);
       if (upstream === undefined) {
         servers.push(withoutConfiguredSecret(server));
@@ -186,6 +196,7 @@ const make = Effect.gen(function* () {
       const same =
         previous !== undefined &&
         previous.credentialId === input.credentialId &&
+        Boolean(previous.shared) === Boolean(input.shared) &&
         previous.providerInstanceId === input.providerInstanceId &&
         sameUpstreams(previous, candidates, routed);
       if (same) return [undefined, map] as const;
@@ -196,14 +207,16 @@ const make = Effect.gen(function* () {
         routed,
         sessions: new Map(),
         signInRequired: new Set(),
+        shared: input.shared ? new AbortController() : undefined,
         revoked: freshRevoked,
       };
       return [previous, new Map(map).set(input.threadId, binding)] as const;
     });
     if (displaced !== undefined) {
       // A changed or raced route ends the displaced binding's relays immediately.
-      yield* Deferred.succeed(displaced.revoked, undefined);
+      yield* endBinding(displaced);
     }
+    if (!input.enabled) return input.tools;
     return agentTools(servers, input.tools.disabledSkills, input.tools.disabledAgentMcpServers);
   });
 
@@ -218,10 +231,7 @@ const make = Effect.gen(function* () {
     return binding.candidates.get(name);
   });
 
-  const upstream = Effect.fn("McpGateway.upstream")(function* (
-    scope: McpThreadInvocationScope,
-    name: string,
-  ) {
+  const upstream = Effect.fn("McpGateway.upstream")(function* (scope: GatewayScope, name: string) {
     const binding = (yield* Ref.get(bindings)).get(scope.thread.threadId);
     if (binding === undefined) return undefined;
     // A credential the thread has since replaced reaches nothing, even while it still resolves.
@@ -263,6 +273,12 @@ const make = Effect.gen(function* () {
     route,
     signInTarget,
     upstream,
+    sharedLifetime: Effect.fn("McpGateway.sharedLifetime")(function* (scope: GatewayScope) {
+      const binding = (yield* Ref.get(bindings)).get(scope.thread.threadId);
+      return binding?.credentialId === scope.thread.providerSessionId
+        ? binding.shared?.signal
+        : undefined;
+    }),
     signInRequired: Effect.fn("McpGateway.signInRequired")(function* (
       threadId: ThreadId,
       name: string,

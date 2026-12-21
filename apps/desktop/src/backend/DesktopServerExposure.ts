@@ -2,6 +2,7 @@ import {
   createAdvertisedEndpoint,
   type CreateAdvertisedEndpointInput,
 } from "@t3tools/shared/advertisedEndpoint";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { isBenchmarkingAddressHost } from "@t3tools/shared/hostClassification";
 import {
   DesktopServerExposureModeSchema,
@@ -495,9 +496,12 @@ export const make = Effect.gen(function* () {
     Effect.map((found) => found?.document.limits?.clients?.includes("remote") ?? true),
     Effect.orElseSucceed(() => false),
   );
+  const noTailnet = (yield* HostProcess.Environment).T3CODE_DISABLE_TAILSCALE === "1";
   const withinPolicy = (settings: DesktopAppSettings.DesktopSettings) =>
     remoteAllowed
-      ? settings
+      ? noTailnet
+        ? { ...settings, tailscaleServeEnabled: false }
+        : settings
       : { ...settings, serverExposureMode: "local-only" as const, tailscaleServeEnabled: false };
 
   const readCurrentState = (currentNetworkInterfaces: DesktopNetworkInterfaces.NetworkInterfaces) =>
@@ -578,7 +582,7 @@ export const make = Effect.gen(function* () {
       });
       const result = yield* desktopSettings
         .setTailscaleServe({
-          enabled: input.enabled,
+          enabled: !noTailnet && input.enabled,
           port: Option.fromNullishOr(input.port),
         })
         .pipe(
@@ -617,7 +621,7 @@ export const make = Effect.gen(function* () {
     });
 
     // Spawning Mac App Store Tailscale can prompt for TCC access even when exposure is disabled.
-    if (state.mode !== "network-accessible" && !state.tailscaleServeEnabled) {
+    if (noTailnet || (state.mode !== "network-accessible" && !state.tailscaleServeEnabled)) {
       return coreEndpoints;
     }
 

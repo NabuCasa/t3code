@@ -736,15 +736,18 @@ const advertisedArgumentsOnly = (tool: Tool.Any) => {
 /** Decode with the advertised JSON codec, which permits null for optional fields that the raw schema rejects. */
 const decodeAsAdvertised = <Tools extends Record<string, Tool.Any>>(
   toolkit: Toolkit.Toolkit<Tools>,
+  only?: readonly (keyof Tools)[],
 ): Toolkit.Toolkit<Tools> =>
   Toolkit.make(
-    ...Object.values(toolkit.tools).map((tool) =>
-      tool.setParameters(
-        advertisedArgumentsOnly(tool).pipe(
-          Schema.decodeTo(Schema.toCodecJson(tool.parametersSchema)),
+    ...Object.values(toolkit.tools)
+      .filter((tool) => !only || only.includes(tool.name))
+      .map((tool) =>
+        tool.setParameters(
+          advertisedArgumentsOnly(tool).pipe(
+            Schema.decodeTo(Schema.toCodecJson(tool.parametersSchema)),
+          ),
         ),
       ),
-    ),
   ) as unknown as Toolkit.Toolkit<Tools>;
 
 const parameterValidationMessage = (error: unknown) =>
@@ -1564,13 +1567,17 @@ const provideRegistrationServices = <Services>() =>
 export const toolkitRegistration = <Tools extends Record<string, Tool.Any>, EX, RX>(
   toolkit: Toolkit.Toolkit<Tools>,
   handlers: McpToolAccess.HandlersLayer<Tools, EX, RX>,
+  only?: readonly (keyof Tools)[],
 ) =>
   Layer.effectDiscard(
     withToolAnalytics(
       withToolResultCapture(
         withToolSpans(
           withClientInput(
-            withAdvertisedSchemas(toolkit, McpServer.registerToolkit(decodeAsAdvertised(toolkit))),
+            withAdvertisedSchemas(
+              toolkit,
+              McpServer.registerToolkit(decodeAsAdvertised(toolkit, only)),
+            ),
           ),
         ),
       ),

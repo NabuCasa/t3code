@@ -1,3 +1,13 @@
+import {
+  listHostRoutes,
+  setHostGithub,
+  listHostMcp,
+  shareHostMcp,
+  attachDevcontainer,
+  discoverDevcontainers,
+  openDevcontainerFolder,
+} from "./methods/devcontainer.ts";
+import { closeAll } from "../devcontainer/docker.ts";
 import { startFileDrag } from "./methods/fileDrag.ts";
 import * as Effect from "effect/Effect";
 
@@ -148,6 +158,14 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(acknowledgeSnapShot);
   yield* ipc.handle(setConnectionCatalog);
 
+  yield* Effect.addFinalizer(() => Effect.sync(closeAll));
+  yield* ipc.handle(discoverDevcontainers);
+  yield* ipc.handle(openDevcontainerFolder);
+  yield* ipc.handle(listHostRoutes);
+  yield* ipc.handle(setHostGithub);
+  yield* ipc.handle(listHostMcp);
+  yield* ipc.handle(shareHostMcp);
+  yield* ipc.handle(attachDevcontainer);
   yield* ipc.handle(discoverSshHosts);
   yield* ipc.handle(resolveSshHost);
   yield* ipc.handle(ensureSshEnvironment);

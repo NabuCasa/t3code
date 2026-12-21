@@ -1,10 +1,14 @@
+import { prepareDesktopLink } from "~/state/peerPairingCode";
+import { peerLinkEnvironment } from "~/state/peerLinks";
+import { useDevcontainerPicker } from "./useDevcontainerPicker";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
-import { ChevronsLeftRightEllipsisIcon, PlusIcon, TerminalIcon } from "lucide-react";
+import { BoxIcon, ChevronsLeftRightEllipsisIcon, PlusIcon, TerminalIcon } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
+  type DesktopDevcontainer,
   type DesktopDiscoveredSshHost,
   type DesktopSshEnvironmentTarget,
 } from "@t3tools/contracts";
@@ -50,7 +54,11 @@ import {
 } from "~/connection/onboarding";
 import { useEnvironmentQuery } from "~/state/query";
 import { desktopSshHostsStateAtom, filterDiscoveredSshHosts } from "~/state/desktopSshHosts";
-import { type EnvironmentPresentation, useRelayEnvironmentDiscovery } from "~/state/environments";
+import {
+  type EnvironmentPresentation,
+  usePrimaryEnvironmentId,
+  useRelayEnvironmentDiscovery,
+} from "~/state/environments";
 import type { AddEnvironmentPrefill } from "~/state/linkedThreadView";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { primaryServerKeybindingsAtom } from "~/state/server";
@@ -96,7 +104,16 @@ export function AddEnvironmentDialog({
   const m = useMessages();
   const gt = useGT();
   const desktopBridge = window.desktopBridge;
+  const showDevcontainers =
+    desktopBridge?.discoverDevcontainers &&
+    desktopBridge.attachDevcontainer &&
+    !routeTarget &&
+    !prefill;
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
+  const primaryId = usePrimaryEnvironmentId();
+  const [linkAgents, setLinkAgents] = useState(false);
+  const prepareLink = useAtomCommand(prepareDesktopLink, { reportFailure: false });
+  const link = useAtomCommand(peerLinkEnvironment.link, { reportFailure: false });
   const connectPairing = useAtomCommand(connectPairingAtom, { reportFailure: false });
   const connectSshEnvironment = useAtomCommand(connectSshEnvironmentAtom, {
     reportFailure: false,
@@ -122,7 +139,10 @@ export function AddEnvironmentDialog({
     }
     return keys;
   })();
-  const [savedBackendMode, setSavedBackendMode] = useState<"remote" | "ssh">("remote");
+  const [savedBackendMode, setSavedBackendMode] = useState<"remote" | "ssh" | "devcontainer">(
+    "remote",
+  );
+  const [attaching, setAttaching] = useState<string | null>(null);
   const [savedBackendHost, setSavedBackendHost] = useState(prefill?.host ?? "");
   const [savedBackendPairingCode, setSavedBackendPairingCode] = useState("");
   const [savedBackendSshHost, setSavedBackendSshHost] = useState("");
@@ -164,6 +184,9 @@ export function AddEnvironmentDialog({
   const handleOpenChange = (nextOpen: boolean) => {
     if (!nextOpen) {
       savedBackendSessionRef.current += 1;
+      setIsAddingSavedBackend(false);
+      setAttaching(null);
+      setLinkAgents(false);
       setSavedBackendMode("remote");
       setSavedBackendHost(prefill?.host ?? "");
       setSavedBackendPairingCode("");
@@ -183,18 +206,15 @@ export function AddEnvironmentDialog({
       label: "",
       ...(expected ? { expectedEnvironmentId: expected.environmentId } : {}),
     });
+    if (session !== savedBackendSessionRef.current) return;
     if (result._tag === "Failure") {
-      if (session === savedBackendSessionRef.current && !isAtomCommandInterrupted(result)) {
+      if (!isAtomCommandInterrupted(result)) {
         onErrorChange(formatDesktopSshConnectionError(squashAtomCommandFailure(result), m));
       }
       setIsAddingSavedBackend(false);
       return;
     }
 
-    if (session !== savedBackendSessionRef.current) {
-      setIsAddingSavedBackend(false);
-      return;
-    }
     handleOpenChange(false);
     toastManager.add({
       type: "success",
@@ -206,7 +226,15 @@ export function AddEnvironmentDialog({
     setIsAddingSavedBackend(false);
   };
 
-  const handleAddSavedBackend = async () => {
+  const { discoverContainers, renderContainers, pendingGrants } = useDevcontainerPicker({
+    handleAddSavedBackend: (container) => handleAddSavedBackend(container),
+    savedBackendSessionRef,
+    onErrorChange,
+    error,
+    isAddingSavedBackend,
+    attaching,
+  });
+  const handleAddSavedBackend = async (container?: DesktopDevcontainer): Promise<void> => {
     if (savedBackendMode === "ssh") {
       let target: DesktopSshEnvironmentTarget;
       try {
@@ -230,20 +258,33 @@ export function AddEnvironmentDialog({
     setIsAddingSavedBackend(true);
     onErrorChange(null);
     const session = savedBackendSessionRef.current;
+    let portSummary: string | undefined;
     let remotePairingInput: ReturnType<typeof parseRemotePairingFields>;
     try {
-      remotePairingInput = parseRemotePairingFields(
-        {
-          host: savedBackendHost,
-          pairingCode: savedBackendPairingCode,
-        },
-        m,
-      );
+      if (container && desktopBridge?.attachDevcontainer) {
+        setAttaching(container.id);
+        const result = await desktopBridge.attachDevcontainer(
+          container.id,
+          container.github ?? false,
+        );
+        portSummary = result.portSummary;
+        remotePairingInput = { host: result.host, pairingCode: result.pairingCode };
+        if (session !== savedBackendSessionRef.current) return;
+      } else {
+        remotePairingInput = parseRemotePairingFields(
+          {
+            host: savedBackendHost,
+            pairingCode: savedBackendPairingCode,
+          },
+          m,
+        );
+      }
     } catch (error) {
       const message =
         error instanceof Error
           ? (thrownErrorMessage(error, m) ?? error.message)
           : gt`Failed to add backend.`;
+      if (session !== savedBackendSessionRef.current) return;
       onErrorChange(message);
       toastManager.add(
         stackedThreadToast({
@@ -261,6 +302,7 @@ export function AddEnvironmentDialog({
       ...remotePairingInput,
       ...(expected ? { expectedEnvironmentId: expected.environmentId } : {}),
     });
+    if (session !== savedBackendSessionRef.current) return;
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result)) {
         const error = squashAtomCommandFailure(result);
@@ -281,9 +323,45 @@ export function AddEnvironmentDialog({
       return;
     }
 
-    if (session !== savedBackendSessionRef.current) {
-      setIsAddingSavedBackend(false);
-      return;
+    if (linkAgents && desktopBridge && primaryId && !routeTarget && !container) {
+      const prepared = await prepareLink({ environmentId: result.value, input: {} });
+      if (session !== savedBackendSessionRef.current) return;
+      const linked =
+        prepared._tag === "Failure"
+          ? prepared
+          : await link({
+              environmentId: primaryId,
+              input: { ...prepared.value, expectedEnvironmentId: result.value },
+            });
+      if (session !== savedBackendSessionRef.current) return;
+      if (linked._tag === "Failure") {
+        handleOpenChange(false);
+        const error = squashAtomCommandFailure(linked);
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt`Environment added without agent access`,
+            description: thrownErrorMessage(error, m) ?? String(error),
+          }),
+        );
+        return;
+      }
+    }
+    const selected = container && pendingGrants[container.id];
+    if (container && selected && desktopBridge?.shareHostMcp) {
+      try {
+        await desktopBridge.shareHostMcp(container.id, selected);
+      } catch (cause) {
+        if (session !== savedBackendSessionRef.current) return;
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt`Host MCP unavailable`,
+            description: thrownErrorMessage(cause, m) ?? String(cause),
+          }),
+        );
+      }
+      if (session !== savedBackendSessionRef.current) return;
     }
     handleOpenChange(false);
     toastManager.add(
@@ -296,7 +374,8 @@ export function AddEnvironmentDialog({
         : {
             type: "success",
             title: gt`Backend added`,
-            description: gt`The environment is saved and will reconnect on app startup.`,
+            description:
+              portSummary || gt`The environment is saved and will reconnect on app startup.`,
           },
     );
     setIsAddingSavedBackend(false);
@@ -321,16 +400,12 @@ export function AddEnvironmentDialog({
     try {
       resolved = await desktopBridge.resolveSshHost(target.alias);
     } catch (error) {
-      if (session === savedBackendSessionRef.current) {
-        onErrorChange(formatDesktopSshConnectionError(error, m));
-      }
+      if (session !== savedBackendSessionRef.current) return;
+      onErrorChange(formatDesktopSshConnectionError(error, m));
       setIsAddingSavedBackend(false);
       return;
     }
-    if (session !== savedBackendSessionRef.current) {
-      setIsAddingSavedBackend(false);
-      return;
-    }
+    if (session !== savedBackendSessionRef.current) return;
     if (target.port !== null) resolved = { ...resolved, port: target.port };
     setSavedBackendSshUsername(resolved.username ?? "");
     setSavedBackendSshPort(resolved.port === null ? "" : String(resolved.port));
@@ -386,7 +461,7 @@ export function AddEnvironmentDialog({
     setSavedBackendHost(value);
   };
   const renderConnectionModeCard = (input: {
-    readonly mode: "remote" | "ssh";
+    readonly mode: "remote" | "ssh" | "devcontainer";
     readonly title: string;
     readonly description: string;
     readonly icon?: ReactNode;
@@ -404,8 +479,12 @@ export function AddEnvironmentDialog({
         )}
         disabled={isAddingSavedBackend}
         onClick={() => {
-          if (!selected) onErrorChange(null);
+          if (selected) return;
+          // A scan or folder picker can outlive this mode and overwrite a later GitHub choice.
+          if (savedBackendMode === "devcontainer") savedBackendSessionRef.current += 1;
+          onErrorChange(null);
           setSavedBackendMode(input.mode);
+          if (input.mode === "devcontainer") void discoverContainers();
         }}
       >
         {input.icon ? (
@@ -475,6 +554,7 @@ export function AddEnvironmentDialog({
   const addRelayRoute = async () => {
     if (relayRouteOffer === null || routeTarget === null) return;
     setIsAddingSavedBackend(true);
+    const session = savedBackendSessionRef.current;
     const result = await registerEnvironment(
       new RelayConnectionRegistration({
         target: new RelayConnectionTarget({
@@ -483,6 +563,7 @@ export function AddEnvironmentDialog({
         }),
       }),
     );
+    if (session !== savedBackendSessionRef.current) return;
     setIsAddingSavedBackend(false);
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result)) {
@@ -520,6 +601,17 @@ export function AddEnvironmentDialog({
         </div>
       ) : null}
       {renderRemoteFields()}
+      {desktopBridge && primaryId && !routeTarget ? (
+        <label className="flex items-center gap-2 text-xs">
+          <input
+            type="checkbox"
+            checked={linkAgents}
+            disabled={isAddingSavedBackend}
+            onChange={(event) => setLinkAgents(event.currentTarget.checked)}
+          />
+          <T>Allow desktop agents and trusted containers to work here with approval</T>
+        </label>
+      ) : null}
       {error ? <p className="text-xs text-destructive">{error}</p> : null}
       <Button
         variant="outline"
@@ -697,7 +789,9 @@ export function AddEnvironmentDialog({
           </DialogTitle>
           <DialogDescription>
             {routeTarget
-              ? gt`Pair this machine again over another address, such as its Tailscale name. It joins the existing routes instead of adding a second machine.`
+              ? desktopBridge?.disableTailscale
+                ? gt`Add a route to ${{ environment: routeTarget.label }}`
+                : gt`Pair this machine again over another address, such as its Tailscale name. It joins the existing routes instead of adding a second machine.`
               : prefill
                 ? gt`Create a pairing code on ${{ environment: prefill.label }}, in its Settings → Sharing & access or with \`t3 auth pairing create\`, and enter it here.`
                 : gt`Pair another environment to this client.`}
@@ -705,7 +799,9 @@ export function AddEnvironmentDialog({
         </DialogHeader>
         <DialogPanel>
           <div className="space-y-4">
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div
+              className={cn("grid gap-3", showDevcontainers ? "sm:grid-cols-3" : "sm:grid-cols-2")}
+            >
               {renderConnectionModeCard({
                 mode: "remote",
                 title: gt`Remote link`,
@@ -720,9 +816,21 @@ export function AddEnvironmentDialog({
                     icon: <TerminalIcon aria-hidden className="size-4" />,
                   })
                 : null}
+              {showDevcontainers
+                ? renderConnectionModeCard({
+                    mode: "devcontainer",
+                    title: gt`Devcontainer`,
+                    description: gt`Attach to an existing Docker workspace.`,
+                    icon: <BoxIcon aria-hidden className="size-4" />,
+                  })
+                : null}
             </div>
             <AnimatedHeight>
-              {savedBackendMode === "ssh" ? renderSshFields() : renderRemoteModeBody()}
+              {savedBackendMode === "devcontainer"
+                ? renderContainers()
+                : savedBackendMode === "ssh"
+                  ? renderSshFields()
+                  : renderRemoteModeBody()}
             </AnimatedHeight>
           </div>
         </DialogPanel>

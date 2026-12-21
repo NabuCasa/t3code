@@ -1,4 +1,8 @@
-import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
+import { isLoopbackHost } from "@t3tools/shared/preview";
+import type {
+  ConnectionTarget,
+  EnvironmentConnectionPhase,
+} from "@t3tools/client-runtime/connection";
 import {
   AuthProvidersManageScope,
   type EnvironmentId,
@@ -162,4 +166,10 @@ export function classifyProviderEnvironmentAccess(input: {
     return { kind: "read-only" };
   }
   return { kind: "editable" };
+}
+
+// A pasted loopback URL can be an SSH forward to a different machine. It
+// forwards T3's port only, not the random callback port opened by the CLI.
+export function providerCallbackIsLocal(target: ConnectionTarget["_tag"], httpBaseUrl: string) {
+  return target === "PrimaryConnectionTarget" && isLoopbackHost(new URL(httpBaseUrl).hostname);
 }

@@ -1,5 +1,5 @@
 import { EnvironmentId } from "@t3tools/contracts";
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it, vi } from "@effect/vitest";
 import * as Option from "effect/Option";
 import { mSource } from "gt-i18n";
 import type { M } from "gt-i18n";
@@ -233,6 +233,21 @@ describe("learned routes", () => {
       "public",
       "relay",
     ]);
+  });
+
+  it("keeps LAN and relay routes when the desktop excludes Tailscale", () => {
+    const entry = entryWithRoutes(relayOnly, [
+      TAILNET,
+      direct("ip", "https://100.101.102.103/"),
+      LAN,
+      RELAY,
+    ]);
+    vi.stubGlobal("desktopBridge", { disableTailscale: true });
+    try {
+      expect(ids(usableRoutes(entry))).toEqual(["lan", "relay"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("drops a stale plain HTTP route borrowing an HTTPS-paired token while another route is active", () => {

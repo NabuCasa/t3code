@@ -103,6 +103,7 @@ const EnvServerConfig = Config.all({
     Config.option,
     Config.map(Option.getOrUndefined),
   ),
+  disableTailscale: Config.Boolean("T3CODE_DISABLE_TAILSCALE").pipe(Config.withDefault(false)),
   tailscaleServeEnabled: Config.Boolean("T3CODE_TAILSCALE_SERVE").pipe(
     Config.option,
     Config.map(Option.getOrUndefined),
@@ -476,7 +477,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     resourceMonitorPath,
     autoBootstrapProjectFromCwd,
     logWebSocketEvents,
-    tailscaleServeEnabled,
+    tailscaleServeEnabled: !env.disableTailscale && tailscaleServeEnabled,
     tailscaleServePort,
   };
 

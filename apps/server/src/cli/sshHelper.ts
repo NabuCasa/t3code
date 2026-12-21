@@ -4,6 +4,7 @@
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
+import * as NodePath from "node:path";
 
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -151,16 +152,43 @@ const decodeRunningServer = Schema.decodeUnknownOption(
 );
 
 /** True when the runtime file names `pid` and a server version at or above `ownVersion`. */
-export const keepsRunningServer = (runtimeJson: string, pid: number, ownVersion: string) =>
+export const keepsRunningServer = (
+  runtimeJson: string,
+  pid: number,
+  ownVersion: string,
+  sameBuild = true,
+) =>
   Option.match(decodeRunningServer(runtimeJson), {
     onNone: () => false,
     onSome: (runtime) =>
       runtime.pid === pid &&
       isExactServiceVersion(runtime.serverVersion) &&
-      compareExactServiceVersions(runtime.serverVersion, ownVersion) >= 0,
+      compareExactServiceVersions(runtime.serverVersion, ownVersion) >= (sameBuild ? 0 : 1),
   });
 
-/** Exits 0 when the managed server `pid` runs this version or a newer one, else 1. */
+// A bundled Linux guest can have the release version and a different executable.
+// Only the managed launcher calls keep-server, after checking process ownership.
+const bundledGuest = process.env.T3CODE_MCP_GUEST === "1";
+function matchesBuild(pid: number, runtimeFile: string) {
+  if (!bundledGuest) return true;
+  try {
+    if (NodeFS.readlinkSync("/proc/" + pid + "/exe") !== process.execPath) return false;
+    const owner = NodeFS.readFileSync("/proc/" + pid + "/environ", "utf8")
+      .split("\0")
+      .find((entry) => entry.startsWith("T3CODE_GITHUB_OWNER="));
+    if (
+      owner !==
+      (process.env.T3CODE_GITHUB_OWNER
+        ? "T3CODE_GITHUB_OWNER=" + process.env.T3CODE_GITHUB_OWNER
+        : undefined)
+    )
+      return false;
+    const socket = NodePath.join(NodePath.dirname(runtimeFile), "guest-mcp.sock");
+    return NodeFS.statSync(socket, { throwIfNoEntry: false })?.isSocket() === true;
+  } catch {
+    return !process.env.T3CODE_GITHUB_OWNER;
+  }
+}
 const keepServer = Command.make("keep-server", {
   runtimeFile: Argument.String("runtime-file"),
   pid: Argument.Int("pid"),
@@ -170,7 +198,10 @@ const keepServer = Command.make("keep-server", {
       const runtimeJson = NodeFS.existsSync(runtimeFile)
         ? NodeFS.readFileSync(runtimeFile, "utf8")
         : "";
-      if (!keepsRunningServer(runtimeJson, pid, packageJson.version)) process.exitCode = 1;
+      if (
+        !keepsRunningServer(runtimeJson, pid, packageJson.version, matchesBuild(pid, runtimeFile))
+      )
+        process.exitCode = 1;
     }),
   ),
 );

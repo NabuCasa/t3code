@@ -636,13 +636,17 @@ export function LinkEnvironmentDialog({
                     // Machines found after typing began must not hide the address being typed.
                     if (choice === null) setChoice(ANOTHER_ADDRESS);
                   }}
-                  placeholder="https://box.example.ts.net"
+                  placeholder={
+                    window.desktopBridge?.disableTailscale
+                      ? "https://box.example.com"
+                      : "https://box.example.ts.net"
+                  }
                   disabled={busy}
                   autoFocus={machines.length === 0}
                   nativeInput
                   spellCheck={false}
                 />
-                {machine !== null ? (
+                {machine !== null && !window.desktopBridge?.disableTailscale ? (
                   <span className="block text-xs text-muted-foreground">
                     <T>
                       This app has no address for <Var>{machine.label}</Var> that another machine

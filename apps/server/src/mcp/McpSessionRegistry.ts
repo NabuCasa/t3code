@@ -27,11 +27,12 @@ export interface McpIssuedCredential {
   readonly config: McpProviderSession.McpProviderSessionConfig;
 }
 
+export type SessionScope = McpInvocationContext.McpThreadInvocationScope & {
+  readonly revoked?: AbortSignal;
+};
 export interface McpSessionRegistryShape {
   readonly issue: (request: McpCredentialRequest) => Effect.Effect<McpIssuedCredential>;
-  readonly resolve: (
-    rawToken: string,
-  ) => Effect.Effect<McpInvocationContext.McpThreadInvocationScope | undefined>;
+  readonly resolve: (rawToken: string) => Effect.Effect<SessionScope | undefined>;
   readonly touch: (threadId: ThreadId) => Effect.Effect<void>;
   readonly revokeProviderSession: (providerSessionId: string) => Effect.Effect<void>;
   readonly revokeThread: (threadId: ThreadId) => Effect.Effect<void>;
@@ -50,7 +51,8 @@ interface AliveMark {
 
 interface CredentialRecord {
   readonly tokenHash: string;
-  readonly scope: McpInvocationContext.McpThreadInvocationScope;
+  readonly scope: SessionScope;
+  readonly controller: AbortController;
   readonly lastAlive: AliveMark;
   /** Set when a request finds the token idle; only `touch` clears it, whatever the clocks do. */
   readonly expired: boolean;
@@ -131,7 +133,10 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
       const rawToken = yield* random.randomBytes(32).pipe(Effect.map(tokenFromBytes), Effect.orDie);
       const tokenHash = yield* hashToken(rawToken);
       const browserToolsAvailable = request.browserToolsAvailable ?? true;
-      const scope: McpInvocationContext.McpThreadInvocationScope = {
+      // oxlint-disable-next-line effecttsgo/abort-controller-in-effect -- The credential outlives its issuing fiber and cancels multiple Node HTTP/2 streams.
+      const controller = new AbortController();
+      const scope: SessionScope = {
+        revoked: controller.signal,
         environmentId,
         requestNamespace: providerSessionId,
         thread: {
@@ -152,7 +157,13 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
       };
       yield* SynchronizedRef.update(state, ({ records }) => {
         const next = new Map(records);
-        next.set(tokenHash, { tokenHash, scope, lastAlive: issuedAlive, expired: false });
+        next.set(tokenHash, {
+          tokenHash,
+          scope,
+          controller,
+          lastAlive: issuedAlive,
+          expired: false,
+        });
         return { records: next };
       });
       return {
@@ -215,7 +226,13 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
 
   const revokeWhere = (predicate: (record: CredentialRecord) => boolean) =>
     SynchronizedRef.update(state, ({ records }) => ({
-      records: new Map(Array.from(records).filter(([, record]) => !predicate(record))),
+      records: new Map(
+        Array.from(records).filter(([, record]) => {
+          if (!predicate(record)) return true;
+          record.controller.abort();
+          return false;
+        }),
+      ),
     }));
 
   return McpSessionRegistry.of({
@@ -230,7 +247,7 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
     revokeThread: Effect.fn("McpSessionRegistry.revokeThread")(function* (threadId) {
       yield* revokeWhere((record) => record.scope.thread.threadId === threadId);
     }),
-    revokeAll: SynchronizedRef.set(state, { records: new Map() }),
+    revokeAll: revokeWhere(() => true),
   });
 });
 

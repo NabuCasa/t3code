@@ -1,3 +1,4 @@
+import { claudeCallbackCode } from "@t3tools/shared/oauthCallback";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import {
@@ -113,6 +114,12 @@ export function ProviderAuthenticationSection({
     interaction?.type === "browser" || interaction?.type === "deviceCode"
       ? interaction.url
       : auth?.authorizationUrl;
+
+  const claude = provider.driver === "claudeAgent";
+  const loopback =
+    claude && url && URL.parse(url)?.searchParams.get("redirect_uri")?.startsWith("http://");
+  const canPaste =
+    url && (interaction?.type === "browser" ? interaction.acceptsCallback : !interaction);
 
   async function run(command: () => Promise<AtomCommandResult<unknown, unknown>>) {
     if (pendingRef.current) return false;
@@ -231,6 +238,38 @@ export function ProviderAuthenticationSection({
                 ))}
               </SelectPopup>
             </Select>
+          ) : null}
+          {/* Older servers cannot complete an existing listener-only flow. Ask the
+              CLI for a fresh, pasteable sign-in instead of submitting to a dead end. */}
+          {claude &&
+          auth?.phase === "waiting" &&
+          auth.flowId &&
+          interaction?.type === "browser" &&
+          !canPaste ? (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={disabled}
+              onClick={() =>
+                void run(async () => {
+                  const stopped = await cancel({
+                    environmentId,
+                    input: { instanceId, flowId: auth.flowId! },
+                  });
+                  if (stopped._tag === "Failure") return stopped;
+                  return start({
+                    environmentId,
+                    input: {
+                      instanceId,
+                      callbackMode: "client",
+                      ...(methodId ? { methodId } : {}),
+                    },
+                  });
+                })
+              }
+            >
+              <T>Retry sign-in</T>
+            </Button>
           ) : null}
           {url ? (
             <>
@@ -360,7 +399,7 @@ export function ProviderAuthenticationSection({
       {interaction?.type === "terminal" ||
       interaction?.type === "credentials" ||
       interaction?.type === "deviceCode" ||
-      (url && (interaction?.type === "browser" ? interaction.acceptsCallback : !interaction)) ||
+      canPaste ||
       error ||
       query.error ? (
         <>
@@ -439,16 +478,24 @@ export function ProviderAuthenticationSection({
               onSubmit={(credentials) => send({ type: "credentials", values: credentials })}
             />
           ) : null}
-          {url && (interaction?.type === "browser" ? interaction.acceptsCallback : !interaction) ? (
+          {canPaste && url ? (
             <form
               className="grid gap-2 py-2 text-sm leading-normal"
               onSubmit={(event) => {
                 event.preventDefault();
                 if (!auth?.flowId || !values.callback?.trim()) return;
+                // Older remote servers accept only the CLI code, even for a loopback redirect.
+                const callbackUrl = claude
+                  ? claudeCallbackCode(url, values.callback)
+                  : values.callback;
+                if (!callbackUrl) {
+                  setError(gt`Provider sign-in failed. Try again.`);
+                  return;
+                }
                 void run(() =>
                   complete({
                     environmentId,
-                    input: { instanceId, flowId: auth.flowId!, callbackUrl: values.callback! },
+                    input: { instanceId, flowId: auth.flowId!, callbackUrl },
                   }),
                 ).then((sent) => {
                   if (sent) setDraft({ id: "", values: {} });
@@ -456,8 +503,7 @@ export function ProviderAuthenticationSection({
               }}
             >
               <label className="grid gap-1">
-                {/* Claude Code's remote sign-in ends on claude.ai's code page, not a localhost URL. */}
-                {provider.driver === "claudeAgent" ? (
+                {claude && !loopback ? (
                   gt`Paste the code`
                 ) : (
                   <T>If the final localhost page does not load, paste its full URL here.</T>
