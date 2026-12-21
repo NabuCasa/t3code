@@ -83,10 +83,13 @@ export const forwardShared = Effect.fn("SharedMcp.forward")(function* (
   for (const [key, value] of Object.entries(response))
     if (typeof value === "string" && (key === "content-type" || key.startsWith("mcp-")))
       output[key] = value;
+  const status = Number(response[":status"]);
+  if (status === 204 || status === 205)
+    return HttpServerResponse.empty({ status, headers: output });
   return HttpServerResponse.stream(
     Stream.fromAsyncIterable(request, (error) => error),
     {
-      status: Number(response[":status"]),
+      status,
       headers: output,
       ...(output["content-type"] ? { contentType: output["content-type"] } : {}),
     },
@@ -224,11 +227,11 @@ async function acceptHost(
   session.on("error", () => session.destroy());
   session.on("stream", (stream, h) => {
     stream.on("error", () => stream.destroy());
-    if (h[":path"] === "/names") {
+    if (h["x-provider"] === undefined && h[":path"] === "/names") {
       stream.end(JSON.stringify(channel.names));
       return;
     }
-    if (h[":path"] === "/ready") {
+    if (h["x-provider"] === undefined && h[":path"] === "/ready") {
       ack.resolve(true);
       stream.end();
       return;

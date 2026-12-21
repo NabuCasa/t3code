@@ -338,6 +338,8 @@ export const makeHandler = Effect.gen(function* () {
     for (const [header, value] of Object.entries(response.headers)) {
       if (value !== undefined && isForwardedResponseHeader(header)) headers[header] = value;
     }
+    if (response.status === 204 || response.status === 205)
+      return HttpServerResponse.empty({ status: response.status, headers });
     return HttpServerResponse.stream(
       // Revoking the credential or changing settings ends a stream already open.
       response.stream.pipe(Stream.interruptWhen(route.ended)),

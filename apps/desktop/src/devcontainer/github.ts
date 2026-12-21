@@ -17,7 +17,11 @@ my $base = "$ENV{HOME}/.t3/ssh-launch/devcontainer";
 $ENV{PATH} = join(":", grep { $_ ne "$base/bin" } split /:/, $ENV{PATH});
 # T3 asks for the active login before requesting its token by name. The
 # container's saved login does not identify the broker's current account.
-if (!$ENV{GH_TOKEN} && !$ENV{GITHUB_TOKEN} && (my $socket = IO::Socket::UNIX->new(Peer=>"$base/github.sock"))) {
+# A named token lookup belongs to the guest's own gh store even if the
+# broker is temporarily unable to obtain a token.
+my $named = @ARGV >= 3 && $ARGV[0] eq "auth" && $ARGV[1] eq "token" &&
+  grep { /^(?:--user(?:=|$)|-u)/ } @ARGV;
+if (!$named && !$ENV{GH_TOKEN} && !$ENV{GITHUB_TOKEN} && (my $socket = IO::Socket::UNIX->new(Peer=>"$base/github.sock"))) {
   my $token = <$socket>;
   die "Host GitHub authentication unavailable" unless $token && $token =~ /^\\S+$/;
   chomp $token;

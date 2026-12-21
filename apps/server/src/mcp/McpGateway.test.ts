@@ -126,6 +126,10 @@ const mockUpstream = Effect.acquireRelease(
                 },
               );
             }
+            if (request.method === "DELETE") {
+              response.writeHead(204);
+              return response.end();
+            }
             const message = JSON.parse(body) as {
               id?: number;
               method: string;
@@ -871,13 +875,21 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
         (stop) => Effect.sync(stop),
       );
     }
+    yield* signIn({ ...logs, name: "ready" }).pipe(Effect.provide(services));
+    yield* settings.updateSettings({
+      mcpServers: {
+        logs: { enabled: true, transport: logs.transport },
+        ready: { enabled: true, transport: logs.transport },
+      },
+    });
+    const pipeGrants = yield* Effect.promise(host.list);
     const pipe = yield* Effect.acquireRelease(
       Effect.promise(
         () =>
           new Promise<NodeNet.Socket>((ready, reject) => {
             const socket = NodeNet.connect(dir + "/host");
             socket.on("error", reject);
-            socket.write(JSON.stringify({ grants, id: "test-pipe" }) + "\n");
+            socket.write(JSON.stringify({ grants: pipeGrants, id: "test-pipe" }) + "\n");
             socket.once("data", (chunk) => {
               socket.pause();
               socket.unshift(chunk.subarray(3));
@@ -909,7 +921,7 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
     );
     assert.strictEqual(ack, "ready\n");
     yield* Effect.promise(() => connected.promise);
-    assert.deepStrictEqual(Shared.sharedNames(), ["logs"]);
+    assert.deepStrictEqual(Shared.sharedNames(), ["logs", "ready"]);
     const guest = yield* handlerFor(services, { enabled: false, servers: [] });
     const unauthorized = yield* call(guest.handler, "/mcp/up/~logs", {
       bearer: "invalid",
@@ -960,6 +972,20 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
     });
     assert.strictEqual(viaPipe.status, 200);
     assert.strictEqual(viaPipe.headers.get("mcp-session-id"), "upstream-session");
+    // Control paths also happen to be valid server names.
+    const ready = yield* call(guest.handler, "/mcp/up/~ready", { bearer: "stream" });
+    assert.strictEqual(ready.headers.get("mcp-session-id"), "upstream-session");
+    yield* Effect.promise(() => ready.text());
+    const deleted = yield* Effect.promise(() =>
+      guest.handler(
+        new Request("http://t3.local/mcp/up/~ready", {
+          method: "DELETE",
+          headers: { authorization: "Bearer stream", "mcp-session-id": "upstream-session" },
+        }),
+      ),
+    );
+    assert.strictEqual(deleted.status, 204);
+    assert.isNull(deleted.body);
     const held = yield* call(guest.handler, "/mcp/up/~logs", {
       bearer: "stream",
       body: rpc("tools/call", 3, { name: "slow" }),
