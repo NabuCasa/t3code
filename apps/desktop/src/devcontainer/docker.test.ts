@@ -95,6 +95,11 @@ describe("devcontainer discovery", () => {
       await restoreRoutes(saved, "0.1.17", "/unused");
       await vi.advanceTimersByTimeAsync(0);
       expect(launch).toHaveBeenCalledTimes(2);
+      const [, args, script] = launch.mock.calls[0]!;
+      expect(args).toEqual(["sh", "-s", "--", "devcontainer", "app · Devcontainer"]);
+      expect(String(script)).toContain(
+        'export T3CODE_ENVIRONMENT_LABEL="${T3CODE_ENVIRONMENT_LABEL:-$2}"',
+      );
       expect(share).toHaveBeenCalledTimes(2);
       expect(JSON.parse(withRoutes(saved)).devcontainers[0].apps).toEqual(apps);
       const attaching = attach(row.id, "0.1.17", true);

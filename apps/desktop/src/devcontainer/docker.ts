@@ -760,10 +760,18 @@ async function launch(f: Forward, target: DesktopDevcontainer) {
   if (owner && !/^[a-z0-9][a-z0-9-]{0,38}$/u.test(owner)) throw new Error("Invalid GitHub owner.");
   const output = await Runtime.execute(
     target,
-    ["sh", "-s", "--", "devcontainer"],
+    // Pass the checkout name as data, even when its path contains shell syntax.
+    [
+      "sh",
+      "-s",
+      "--",
+      "devcontainer",
+      ...(target.sandbox ? [] : [NodePath.basename(target.folder) + " · Devcontainer"]),
+    ],
     (target.sandbox
       ? ""
-      : (owner ? "export T3CODE_GITHUB_OWNER=" + owner + "\n" : "unset T3CODE_GITHUB_OWNER\n") +
+      : 'export T3CODE_ENVIRONMENT_LABEL="${T3CODE_ENVIRONMENT_LABEL:-$2}"\nset -- "$1"\n' +
+        (owner ? "export T3CODE_GITHUB_OWNER=" + owner + "\n" : "unset T3CODE_GITHUB_OWNER\n") +
         prepareGithub) +
       'export T3CODE_HOME="$HOME/.t3"\n' +
       (owner ? "(\n" + script + "\n)\n" + verifyRestrictedServer : script),
