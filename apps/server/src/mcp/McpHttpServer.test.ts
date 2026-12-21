@@ -63,6 +63,8 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import * as McpClientInput from "./McpClientInput.ts";
+import * as HostOrchestration from "./HostOrchestration.ts";
+import * as SharedMcpHost from "./SharedMcpHost.ts";
 import * as McpHttpServer from "./McpHttpServer.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
@@ -2120,4 +2122,59 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       ]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "restricts direct guest calls to the host orchestration allowlist and approval ceiling",
+  () =>
+    Effect.gen(function* () {
+      const router = (yield* SharedMcpHost.HostOrchestration).open("guest");
+      yield* Effect.addFinalizer(() => Effect.promise(router.dispose));
+      const request = (method: string, params: unknown, session?: string) =>
+        Effect.promise(() =>
+          router.handler(
+            new Request("http://localhost/mcp", {
+              method: "POST",
+              headers: {
+                authorization: "Bearer fixture",
+                "content-type": "application/json",
+                accept: "application/json, text/event-stream",
+                ...(session ? { "mcp-session-id": session } : {}),
+              },
+              body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+            }),
+          ),
+        );
+      const init = yield* request("initialize", {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "guest", version: "1" },
+      });
+      const session = init.headers.get("mcp-session-id");
+      expect(session).toBeTruthy();
+      const call = Effect.fnUntraced(function* (name: string, args: Record<string, unknown> = {}) {
+        const response = yield* request("tools/call", { name, arguments: args }, session!);
+        expect(response.status).toBe(200);
+        return yield* Effect.promise(() => response.text());
+      });
+      expect(yield* call("t3_project_list")).toContain('"isError":false');
+      expect(yield* call("t3_project_delete")).toContain("Tool 't3_project_delete' not found");
+      expect(
+        yield* call("t3_thread_launch", {
+          title: "Guest test",
+          scratch: true,
+          message: "hello",
+          runtimeMode: "full-access",
+        }),
+      ).toContain("runtime_mode_escalation_denied");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        HostOrchestration.layer.pipe(
+          Layer.provide(layerSessionRegistry),
+          Layer.provide(makeLayerMcpSupport("guest-router-")),
+          Layer.provide(NodeHttpServer.layerTest),
+        ),
+      ),
+    ),
 );
