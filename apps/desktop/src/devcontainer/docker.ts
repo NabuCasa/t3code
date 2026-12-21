@@ -471,6 +471,13 @@ async function listen(route: Route, version: string, stateDir = "") {
     () => ensureRunning(f),
     route.sandbox,
   );
+  // Another request may have claimed this runtime while the port was binding.
+  const winner = forwards.get(route.id);
+  if (winner) {
+    stop(main);
+    if (route.port !== 0) return winner;
+    throw new Error("Another attach is already in progress. Refresh and try again.");
+  }
   const f: Forward = {
     ...main,
     stateDir,

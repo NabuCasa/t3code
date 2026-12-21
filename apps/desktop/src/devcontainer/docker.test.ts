@@ -210,14 +210,18 @@ it("keeps offline approvals and port choices through catalog rewrites and persis
   }
 });
 
-it("keeps a new forward provisional until the catalog write succeeds", async () => {
+it("keeps only one provisional listener for racing attaches until the catalog write succeeds", async () => {
   const id = "af10521c-8d04-4917-9445-5e4f8fb615f4";
   using _boxes = vi
     .spyOn(Runtime, "sandboxes")
     .mockResolvedValue([
       { id, sandbox: "box", running: true, user: "user", workspace: "/repo", folder: "/repo" },
     ]);
-  using _archive = vi.spyOn(Runtime, "guestArchive").mockResolvedValue("archive");
+  using listeners = vi.spyOn(NodeNet.Server.prototype, "listen");
+  const active = () =>
+    listeners.mock.contexts.filter(
+      (server): server is NodeNet.Server => server instanceof NodeNet.Server && server.listening,
+    );
   using _install = vi.spyOn(Runtime, "install").mockResolvedValue("launch");
   using _exec = vi
     .spyOn(Runtime, "execute")
@@ -227,14 +231,26 @@ it("keeps a new forward provisional until the catalog write succeeds", async () 
     .mockImplementation(async () => Response.json({ environmentId: "box" }));
   try {
     for (const saved of [false, true]) {
-      const { host } = await attach(id, "0.1.17");
+      const barrier = Promise.withResolvers<string>();
+      let arrivals = 0;
+      using _archive = vi.spyOn(Runtime, "guestArchive").mockImplementation(() => {
+        if (++arrivals === 2) barrier.resolve("archive");
+        return barrier.promise;
+      });
+      const attempts = await Promise.allSettled([attach(id, "0.1.17"), attach(id, "0.1.17")]);
+      const attached = attempts.filter((result) => result.status === "fulfilled");
+      expect(attached).toHaveLength(1);
+      expect(active()).toHaveLength(1);
+      const { host } = attached[0]!.value;
       const catalog = withRoutes(JSON.stringify({ profiles: [{ httpBaseUrl: host }] }));
       expect(hostRoutes()).toEqual([]);
       finishRouteSave(catalog, saved);
+      expect(active()).toHaveLength(saved ? 1 : 0);
       expect(hostRoutes()).toEqual(saved ? [{ id, host }] : []);
       if (!saved) expect(JSON.parse(withRoutes(catalog)).devcontainers).toBeUndefined();
     }
   } finally {
     closeAll();
+    for (const server of active()) server.close();
   }
 });
