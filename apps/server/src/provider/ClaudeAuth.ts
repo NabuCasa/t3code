@@ -6,6 +6,7 @@ import {
 import type { ProviderAuthController } from "@t3tools/provider-core/server/auth";
 import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
 import * as ProviderAuthFlow from "@t3tools/provider-core/server/providerAuthFlow";
+import { claudeCallbackCode } from "@t3tools/shared/oauthCallback";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Deferred from "effect/Deferred";
@@ -286,34 +287,24 @@ export const makeClaudeAuth = Effect.fn("ClaudeAuth.make")(function* (options: {
     );
     const useOpenedUrl = sameMachine && capturing;
     // If Claude skips $BROWSER in server mode (e.g. headless/SSH), fall back to the printed link.
-    const [url, fromOpenedBrowser] = yield* Effect.raceFirst(
+    const url = yield* Effect.raceFirst(
       useOpenedUrl
         ? Effect.raceFirst(
-            Deferred.await(openedUrl).pipe(
-              Effect.map((u): readonly [string, boolean] => [u, true]),
-            ),
+            Deferred.await(openedUrl),
             Deferred.await(printedUrl).pipe(
               Effect.flatMap((u) =>
                 Effect.sleep(OPENED_URL_FALLBACK_GRACE).pipe(
                   Effect.andThen(readCaptured),
                   Effect.andThen(Deferred.poll(openedUrl)),
-                  Effect.flatMap((opt) =>
-                    Option.isSome(opt)
-                      ? opt.value.pipe(
-                          Effect.map((opened): readonly [string, boolean] => [opened, true]),
-                        )
-                      : Effect.succeed<readonly [string, boolean]>([u, false]),
-                  ),
+                  Effect.flatMap((opt) => (Option.isSome(opt) ? opt.value : Effect.succeed(u))),
                 ),
               ),
             ),
           )
-        : Deferred.await(printedUrl).pipe(
-            Effect.map((u): readonly [string, boolean] => [u, false]),
-          ),
+        : Deferred.await(printedUrl),
       stoppedEarly,
     );
-    const acceptsCodeCallback = !fromOpenedBrowser || !claudeSignInUsesLoopbackCallback(url);
+    const loopback = claudeSignInUsesLoopbackCallback(url);
     let submitted = false;
     yield* context.setInteraction(
       {
@@ -321,32 +312,32 @@ export const makeClaudeAuth = Effect.fn("ClaudeAuth.make")(function* (options: {
         id: context.flowId,
         url,
         requiresConsent: false,
-        // A localhost redirect completes automatically; claude.ai's code page shows a code to paste back.
-        acceptsCallback: acceptsCodeCallback,
-        callbackKind: "code",
+        // The browser may be on the other side of a forwarded T3 port.
+        acceptsCallback: true,
+        callbackKind: loopback ? "url" : "code",
       },
       undefined,
-      acceptsCodeCallback
-        ? // Untraced, and never logged: the argument is the one-time code.
-          Effect.fnUntraced(function* (pasted: string) {
-            const code = pasted.trim();
-            if (submitted) {
-              return yield* failure(
-                "complete",
-                "A code was already sent. Start sign-in again to retry.",
-              );
-            }
-            if (code.length === 0 || code.length > MAX_CODE_LENGTH || /\s/u.test(code)) {
-              return yield* failure(
-                "complete",
-                "Paste the code that claude.ai shows, then try again.",
-              );
-            }
-            submitted = true;
-            yield* Queue.offer(stdin, `${code}\n`);
-            yield* context.verifying;
-          })
-        : undefined,
+      // Untraced, and never logged: the argument is the one-time code.
+      Effect.fnUntraced(function* (pasted: string) {
+        const code = claudeCallbackCode(url, pasted);
+        if (submitted) {
+          return yield* failure(
+            "complete",
+            "A code was already sent. Start sign-in again to retry.",
+          );
+        }
+        if (!code || code.length > MAX_CODE_LENGTH) {
+          return yield* failure(
+            "complete",
+            loopback
+              ? "Paste the full localhost URL from this Claude sign-in."
+              : "Paste the code that claude.ai shows, then try again.",
+          );
+        }
+        submitted = true;
+        yield* Queue.offer(stdin, `${code}\n`);
+        yield* context.verifying;
+      }),
     );
 
     const exitCode = yield* Fiber.join(exited);

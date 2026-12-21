@@ -52,7 +52,7 @@ case "$1 $2" in
   else
     IFS= read -r code || { echo "Input ended before a code was pasted."; exit 1; }
     printf '%s' "$code" > "$dir/received"
-    [ "$code" = good-code ] || exit 1
+    [ "$code" = good-code ] || [ "$code" = "good-code#s" ] || exit 1
   fi
   touch "$dir/signed-in"
   echo "Login successful."
@@ -126,6 +126,27 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude Code si
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );
 
+  it.live("accepts only a matching localhost URL when the browser cannot reach Claude", () =>
+    Effect.gen(function* () {
+      const { fs, dir, controller, waiting, finished } = yield* makeHarness();
+      yield* controller.start(owner, Effect.void, undefined, undefined, "server");
+      const prompt = yield* waiting;
+      const submit = (callbackUrl: string) =>
+        controller.complete(owner, { flowId: prompt.flowId!, callbackUrl });
+      for (const wrong of [
+        "localhost:40123/callback?state=wrong&code=bad",
+        "http://localhost:40124/callback?state=s&code=bad",
+        "localhost:40123/callback?state=s&code=a&code=b",
+        "localhost:40123/callback?state=s&code=a%0Ab",
+      ]) {
+        yield* Effect.flip(submit(wrong));
+      }
+      yield* submit("http://localhost:40123/callback?code=good-code&state=s");
+      assert.strictEqual((yield* finished).phase, "succeeded");
+      assert.strictEqual(yield* fs.readFileString(dir + "/received"), "good-code#s");
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
+
   it.live("finishes through the localhost callback when the browser runs on this machine", () =>
     Effect.gen(function* () {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -133,7 +154,11 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude Code si
       yield* spawner.exitCode(ChildProcess.make("mkfifo", [`${dir}/callback`]));
       yield* controller.start(owner, Effect.void, undefined, undefined, "server");
       const prompt = yield* waiting;
-      assert.deepInclude(prompt.interaction, { url: OPENED_URL, acceptsCallback: false });
+      assert.deepInclude(prompt.interaction, {
+        url: OPENED_URL,
+        acceptsCallback: true,
+        callbackKind: "url",
+      });
       // The browser follows the link and claude.ai redirects to the CLI's own listener.
       yield* fs.writeFileString(`${dir}/callback`, "done\n");
       assert.strictEqual((yield* finished).phase, "succeeded");
