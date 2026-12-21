@@ -98,10 +98,8 @@ async function archiveDigest(archive: string) {
 export async function guestArchive() {
   if (NodeProcess.platform !== "linux" || NodeProcess.arch !== "x64" || !NodeProcess.resourcesPath)
     throw new Error("This guest build requires T3 Desktop for Linux x64.");
-  const archive = NodePath.join(
-    NodeProcess.resourcesPath,
-    "app/apps/desktop/dist-electron/guest.tar.gz",
-  );
+  // The main bundle and guest archive are siblings in both app.asar and the loose pilot.
+  const archive = NodePath.join(__dirname, "guest.tar.gz");
   const stat = await NodeFS.promises.stat(archive).catch(() => undefined);
   if (!stat?.isFile() || !stat.size)
     throw new Error(

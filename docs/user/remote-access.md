@@ -86,7 +86,7 @@ Treat every process in the guest as trusted with all of the selected server’s 
 
 ### Build the Linux pilot guest
 
-Build the desktop and web client and the host server bundle from the same checkout. On Linux x64, run `vp run build:exe` in `apps/server` with the repository’s pinned executable build version of Node. From the repository root run `bash scripts/package-guest.sh` after the desktop build. It uses curl, tar, gzip, sha256sum and patchelf to combine the custom executable with the matching release dependencies. Include `apps/desktop/dist-electron/guest.tar.gz` beside the desktop entry point in the unpacked application. The guest needs glibc, tar, gzip and sha256sum in addition to Perl. Each build is installed under a separate content hash in the guest’s `~/.t3/runtime/pilot` directory.
+Build the desktop and web client and the host server bundle from the same checkout. On Linux x64, run `vp run build:exe` in `apps/server` with the repository’s pinned executable build version of Node. From the repository root run `bash scripts/package-guest.sh` after the desktop build. It uses curl, tar, gzip, sha256sum and patchelf to combine the custom executable with the matching release dependencies. Include `apps/desktop/dist-electron/guest.tar.gz` beside the desktop entry point in either `resources/app.asar` or the pilot’s loose `resources/app` directory. The guest needs glibc, tar, gzip and sha256sum in addition to Perl. Each build is installed under a separate content hash in the guest’s `~/.t3/runtime/pilot` directory.
 
 ## Desktop-managed SSH
 
