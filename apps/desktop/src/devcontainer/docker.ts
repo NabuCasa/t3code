@@ -61,9 +61,7 @@ export function parseContainer(row: Inspection): DesktopDevcontainer | undefined
   let user = row.user || "root";
   if (row.metadata) {
     try {
-      const metadata: unknown = JSON.parse(row.metadata);
-      if (!Array.isArray(metadata)) return;
-      for (const feature of metadata) {
+      for (const feature of metadataEntries(row.metadata)) {
         if (typeof feature?.remoteUser === "string" && feature.remoteUser)
           user = feature.remoteUser;
       }
@@ -180,12 +178,20 @@ interface PortOptions {
   requireLocalPort?: boolean;
 }
 interface Metadata {
+  remoteUser?: string;
   forwardPorts?: (string | number)[];
   portsAttributes?: Record<string, PortOptions>;
   otherPortsAttributes?: PortOptions;
 }
+function metadataEntries(metadata: string): Metadata[] {
+  const value: unknown = JSON.parse(metadata || "[]");
+  const entries = Array.isArray(value) ? value : [value];
+  if (entries.some((entry) => !entry || typeof entry !== "object" || Array.isArray(entry)))
+    throw new Error("Invalid Dev Container metadata.");
+  return entries;
+}
 export function configuredPorts(metadata: string) {
-  const entries: Metadata[] = JSON.parse(metadata || "[]");
+  const entries = metadataEntries(metadata);
   const attrs = new Map<string, PortOptions>();
   for (const entry of entries)
     for (const [key, options] of Object.entries(entry.portsAttributes ?? {}))
@@ -596,6 +602,12 @@ export function finishRouteSave(raw: string, saved: boolean) {
       void reconnectMcp(f).catch(() => undefined);
     }
   }
+  // A failed removal leaves the previous catalog authoritative, including offline routes.
+  if (saved) {
+    for (const f of forwards.values()) if (f.saved && !hasProfile(catalog, f.port)) close(f);
+    for (const route of unavailable.values())
+      if (!hasProfile(catalog, route.port)) unavailable.delete(route.id);
+  }
 }
 export function withRoutes(
   raw: string,
@@ -613,7 +625,7 @@ export function withRoutes(
         changed = true;
         routes.push({ ...route, ...change });
       } else routes.push(route);
-    } else unavailable.delete(route.id);
+    }
   }
   for (const f of forwards.values()) {
     const { id, port, remotePort, github } = f;
@@ -631,7 +643,7 @@ export function withRoutes(
         apps: f.preferred,
         ...(grants.length ? { grants } : {}),
       });
-    } else if (f.saved) close(f);
+    }
   }
   if (change && !changed) throw new Error("No matching saved environment.");
   delete catalog.devcontainers;

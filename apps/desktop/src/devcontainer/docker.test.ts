@@ -122,6 +122,16 @@ describe("devcontainer discovery", () => {
     expect(parseContainer({ ...row, folder: "/projects" })).toBeUndefined();
     expect(parseContainer({ ...row, metadata: "bad" })).toBeUndefined();
   });
+  it("uses single-object metadata for both discovery and application ports", () => {
+    const metadata = JSON.stringify({
+      remoteUser: "node",
+      forwardPorts: [3000, 4000],
+      portsAttributes: { "3000": { requireLocalPort: true }, "4000": { onAutoForward: "ignore" } },
+    });
+    expect(parseContainer({ ...row, metadata })?.user).toBe("node");
+    expect([...configuredPorts(metadata)]).toEqual([[3000, true]]);
+    expect(parseContainer({ ...row, metadata: "null" })).toBeUndefined();
+  });
   it("merges declared local ports and respects ignored and required ports", () => {
     const metadata = JSON.stringify([
       { forwardPorts: [3000, 4000, 0, 70000, "other:80", "localhost:8080"] },
@@ -185,6 +195,43 @@ describe("devcontainer discovery", () => {
     });
     expect(JSON.parse(withRoutes(raw)).devcontainers).toBeUndefined();
   });
+});
+
+it("removes saved and unavailable routes only after a successful catalog write", async () => {
+  const listener = NodeNet.createServer();
+  await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
+  const address = listener.address();
+  if (!address || typeof address === "string") throw new Error("Expected TCP listener");
+  const port = address.port;
+  const profiles = [{ httpBaseUrl: "http://127.0.0.1:" + port }];
+  const route = {
+    id: "af10521c-8d04-4917-9445-5e4f8fb615f4",
+    sandbox: "offline",
+    port,
+    remotePort: 3773,
+    grants: [{ name: "logs", pin: "address" }],
+    apps: [{ remotePort: 3000, port: 3001 }],
+  };
+  const saved = JSON.stringify({ profiles, devcontainers: [route] });
+  using _boxes = vi.spyOn(Runtime, "sandboxes").mockResolvedValue([]);
+  using _servers = vi.spyOn(Runtime, "available").mockResolvedValue([]);
+  try {
+    for (const occupied of [true, false]) {
+      if (!occupied) await new Promise<void>((resolve) => listener.close(() => resolve()));
+      await restoreRoutes(saved, "0.1.17", "/unused");
+      const removal = withRoutes('{"profiles":[]}');
+      finishRouteSave(removal, false);
+      expect(JSON.parse(withRoutes(JSON.stringify({ profiles }))).devcontainers).toMatchObject([
+        route,
+      ]);
+      finishRouteSave(withRoutes('{"profiles":[]}'), true);
+      expect(hostRoutes()).toEqual([]);
+      expect(JSON.parse(withRoutes(saved)).devcontainers).toBeUndefined();
+    }
+  } finally {
+    if (listener.listening) listener.close();
+    closeAll();
+  }
 });
 
 it("keeps offline approvals and port choices through catalog rewrites and persists revocation", async () => {
