@@ -79,9 +79,13 @@ it.live("keeps GitHub revoked across a failed reattach and desktop restart", () 
       Docker.closeAll();
       yield* restart();
       assert.deepStrictEqual(Docker.hostRoutes(), [{ id, host }]);
+      assert.strictEqual((yield* attempt(true))._tag, "Failure");
+      Docker.closeAll();
+      yield* restart();
+      assert.deepStrictEqual(Docker.hostRoutes(), [{ id, host }]);
       writable = false;
       assert.strictEqual((yield* attempt(true))._tag, "Failure");
-      assert.strictEqual(failed.mock.calls.length, 1);
+      assert.strictEqual(failed.mock.calls.length, 2);
       assert.deepStrictEqual(Docker.hostRoutes(), [{ id, host }]);
     } finally {
       Docker.closeAll();

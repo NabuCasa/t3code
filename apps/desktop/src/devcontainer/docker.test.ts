@@ -115,6 +115,21 @@ describe("devcontainer discovery", () => {
       expect(share).toHaveBeenCalledTimes(2);
       await vi.advanceTimersByTimeAsync(0);
       expect(stop).toHaveBeenCalledTimes(1);
+
+      // A fresh reattach can prepare the backend without granting it a token.
+      using _install = vi.spyOn(Runtime, "install").mockResolvedValue("launch");
+      using _probe = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(async () => Response.json({ environmentId: "guest" }));
+      launch.mockResolvedValue('{"remotePort":3773,"credential":"test"}');
+      const reattach = await prepareHostGithub(row.id, true, "attach");
+      expect(JSON.parse(reattach.catalog(saved)).devcontainers[0].github).toBe(false);
+      reattach.commit();
+      const { grant } = await attach(row.id, "0.1.17", true);
+      expect(share).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(grant!.catalog(saved)).devcontainers[0].github).toBe(true);
+      await grant!.commit()?.();
+      expect(share).toHaveBeenCalledTimes(3);
     } finally {
       closeAll();
       vi.useRealTimers();
@@ -502,20 +517,28 @@ it.skipIf(NodeProcess.platform !== "linux")(
         mode: 0o700,
       });
       // /proc retains the startup environment even after the launcher changes its selection.
-      const check = (running: string, requested: string) =>
+      const check = (running: string, requested: string, wrapper = "/wrapper") =>
         exec(
           "sh",
           [
             "-c",
-            'set -eu; echo $$ > "$T3CODE_HOME/pid"; export T3CODE_GITHUB_OWNER="$1"\n' +
+            'set -eu; echo $$ > "$T3CODE_HOME/pid"; export T3CODE_GITHUB_OWNER="$1" T3CODE_GH_WRAPPER_DIR=/wrapper\n' +
               Github.verifyGithubMode,
             "test",
             requested,
           ],
-          { env: { PATH: "/usr/bin:/bin", T3CODE_HOME: home, T3CODE_GITHUB_OWNER: running } },
+          {
+            env: {
+              PATH: "/wrapper:/usr/bin:/bin",
+              T3CODE_GH_WRAPPER_DIR: wrapper,
+              T3CODE_HOME: home,
+              T3CODE_GITHUB_OWNER: running,
+            },
+          },
         );
       await check("example", "example");
       await check("", "");
+      await expect(check("", "", "")).rejects.toThrow("Stop the existing guest");
       await expect(check("example", "")).rejects.toThrow("Stop the existing guest");
       await expect(check("", "example")).rejects.toThrow("Stop the existing guest");
     } finally {

@@ -2152,6 +2152,24 @@ it.effect(
       });
       const session = init.headers.get("mcp-session-id");
       expect(session).toBeTruthy();
+      const list = yield* request("tools/list", {}, session!);
+      const text = yield* Effect.promise(() => list.text());
+      const data = text
+        .split("\n")
+        .find((line) => line.startsWith("data: ") || line.startsWith("{"));
+      const { result } = JSON.parse(data!.replace(/^data: /u, "")) as {
+        result: { tools: Array<{ name: string }> };
+      };
+      expect(result.tools.map((tool) => tool.name).sort()).toEqual([
+        "orchestrator_capabilities",
+        "t3_environment_links",
+        "t3_project_list",
+        "t3_thread_launch",
+        "t3_thread_list",
+        "t3_thread_read",
+        "t3_thread_send",
+        "t3_thread_wait",
+      ]);
       const call = Effect.fnUntraced(function* (name: string, args: Record<string, unknown> = {}) {
         const response = yield* request("tools/call", { name, arguments: args }, session!);
         expect(response.status).toBe(200);

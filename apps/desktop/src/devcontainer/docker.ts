@@ -684,14 +684,14 @@ const runner = '"$HOME/.t3/ssh-launch/devcontainer/run-t3.sh"';
 
 // T3 reconnects after losing its WebSocket. Check the Docker start timestamp on a new
 // connection, coalescing simultaneous requests. A stopped container stays stopped.
-function ensureRunning(f: Forward, preferred?: Route["apps"]) {
+function ensureRunning(f: Forward, requested?: DesktopGithubAccess) {
   if (!f.checking)
-    f.checking = recover(f, preferred).finally(() => {
+    f.checking = recover(f, requested).finally(() => {
       f.checking = undefined;
     });
   return f.checking;
 }
-async function recover(f: Forward, preferred?: Route["apps"]) {
+async function recover(f: Forward, requested?: DesktopGithubAccess) {
   if (f.sandbox) {
     const target = (await Runtime.sandboxes()).find(
       (c) => c.id === f.id && c.sandbox === f.sandbox,
@@ -730,8 +730,8 @@ async function recover(f: Forward, preferred?: Route["apps"]) {
     "-e",
     "1",
   ]);
-  await launch(f, target);
-  await forwardApps(f, row, preferred ?? f.preferred);
+  await launch(f, target, requested);
+  await forwardApps(f, row, f.preferred);
   if (f.saved) {
     try {
       await setupGithub(f, target);
@@ -742,11 +742,10 @@ async function recover(f: Forward, preferred?: Route["apps"]) {
   } else await setupGithub(f, target);
   f.started = row.started;
 }
-async function launch(f: Forward, target: DesktopDevcontainer) {
+async function launch(f: Forward, target: DesktopDevcontainer, access = f.github) {
   const script = f.pilot
     ? await Runtime.install(target, f.version)
     : buildRemoteLaunchScript({ archiveVersion: f.version });
-  const access = f.github;
   const owner = typeof access === "string" ? access : undefined;
   if (owner && !/^[a-z0-9][a-z0-9-]{0,38}$/u.test(owner)) throw new Error("Invalid GitHub owner.");
   const output = await Runtime.execute(
@@ -836,14 +835,17 @@ export function isSavedDevcontainer(id: string) {
 export async function prepareHostGithub(
   id: string,
   enabled: DesktopGithubAccess,
-  source: "settings" | "attach" = "settings",
+  source: "settings" | "attach" | "paired" = "settings",
 ) {
   const check = beginChange(id, githubChanges);
   const f = forwards.get(id);
   const route = currentRoute(id);
   if (!route || route.sandbox || (enabled && !f?.saved && source === "settings"))
     throw new Error("Devcontainer unavailable.");
-  if (route.github !== enabled) {
+  // Persist a revocation before attempting reattachment. A new grant must wait
+  // until the backend passes its probe and returns a pairing credential.
+  if (source === "attach" && enabled !== route.github) enabled = false;
+  if (route.github !== enabled || !enabled) {
     route.github = false;
     f?.stopGithub?.();
     if (f) {
@@ -852,7 +854,7 @@ export async function prepareHostGithub(
     }
   }
   // Attach starts stopped containers and sets up the broker during recovery.
-  const startNow = enabled && source === "settings";
+  const startNow = enabled && source !== "attach";
   const row =
     startNow || typeof enabled === "string"
       ? (await inspections()).find((r) => r.id === id)
@@ -874,6 +876,7 @@ export async function prepareHostGithub(
       check();
       route.github = enabled;
       if (!f || !target || !startNow) return;
+      f.github = enabled;
       return async () => {
         if (f.checking) await f.checking.catch(() => undefined);
         check();
@@ -935,7 +938,8 @@ export async function attach(
   // An explicit attach also repairs a backend that exited inside a running container.
   forward.pilot = true;
   forward.started = "";
-  if (forward.github !== github) {
+  const pendingGrant = github && isSavedDevcontainer(id) && initial?.github !== github;
+  if (!pendingGrant && forward.github !== github) {
     if (forward.saved) throw new Error("GitHub access changed. Refresh and try again.");
     forward.stopGithub?.();
     forward.stopGithub = undefined;
@@ -944,7 +948,7 @@ export async function attach(
   }
   const host = "http://127.0.0.1:" + forward.port;
   try {
-    await ensureRunning(forward);
+    await ensureRunning(forward, github);
     // oxlint-disable-next-line effecttsgo/global-fetch -- Probe the exact loopback listener without proxy redirects before issuing a credential.
     const response = await fetch(host + "/.well-known/t3/environment", {
       signal: AbortSignal.timeout(10000),
@@ -965,7 +969,10 @@ ${runner} auth pairing create --ttl 2m --label "T3 Desktop devcontainer" --json
     );
     const { credential } = JSON.parse(result);
     if (typeof credential !== "string" || !credential) throw new Error("No pairing code returned.");
-    return { host, pairingCode: credential, portSummary: forward.summary };
+    checkAccess();
+    if (forwards.get(id) !== forward) throw new Error("Devcontainer unavailable.");
+    const grant = pendingGrant ? await prepareHostGithub(id, github, "paired") : undefined;
+    return { host, pairingCode: credential, portSummary: forward.summary, grant };
   } catch (error) {
     if (!forward.saved) close(forward);
     throw error;

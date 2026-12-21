@@ -51,10 +51,12 @@ export const attachDevcontainer = DesktopIpc.makeIpcMethod({
     const environment = yield* DesktopEnvironment;
     if (Docker.isSavedDevcontainer(id))
       yield* saveAccess(() => Docker.prepareHostGithub(id, github, "attach"));
-    return yield* Effect.tryPromise({
+    const { grant, ...result } = yield* Effect.tryPromise({
       try: () => Docker.attach(id, environment.appVersion, github, environment.stateDir),
       catch: failure,
     });
+    if (grant) yield* saveAccess(async () => grant);
+    return result;
   }),
 });
 export const listHostMcp = DesktopIpc.makeIpcMethod({

@@ -117,11 +117,14 @@ pid=$(printf %s "$info" | cut -d " " -f 1)
 if ! perl -e '
   open my $file, "<", "/proc/$ARGV[0]/environ" or exit 1;
   local $/ = "\0";
-  my $owner = "";
+  my ($owner, $wrapper, $path) = ("", "", "");
   while (<$file>) {
     chomp;
     $owner = $1 if /^T3CODE_GITHUB_OWNER=(.*)$/;
+    $wrapper = $1 if /^T3CODE_GH_WRAPPER_DIR=(.*)$/;
+    $path = $1 if /^PATH=(.*)$/;
   }
+  exit 1 unless $wrapper && $wrapper eq $ENV{T3CODE_GH_WRAPPER_DIR} && index("$path:", "$wrapper:") == 0;
   exit($owner eq ($ENV{T3CODE_GITHUB_OWNER} // "") ? 0 : 1);
 ' "$pid"; then
   echo "Stop the existing guest T3 server before changing GitHub access." >&2
