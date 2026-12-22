@@ -16,6 +16,7 @@ import { HttpServerResponse } from "effect/http";
 export type Grant = DesktopGrant;
 export interface Channel {
   names: string[];
+  releaseProvider: (provider: string) => void;
   handle: (request: Request) => Promise<Response>;
   dispose: () => Promise<void>;
 }
@@ -28,6 +29,28 @@ export interface Host {
 let guest: { session: NodeHttp2.ClientHttp2Session; identity: string; names: string[] } | undefined;
 export function sharedNames() {
   return guest?.names ?? [];
+}
+
+const providerKey = (provider: string) =>
+  NodeCrypto.createHash("sha256").update(provider).digest("hex");
+// A control path with a slash cannot collide with an approved server name.
+const releasePath = "/provider/release";
+export function releaseProvider(provider: string) {
+  const session = guest?.session;
+  if (!session || session.destroyed || session.closed) return;
+  try {
+    const stream = session.request({
+      ":method": "DELETE",
+      ":path": releasePath,
+      "x-provider": providerKey(provider),
+    });
+    stream
+      .on("error", () => stream.destroy())
+      .end()
+      .resume();
+  } catch {
+    // A closing pipe disposes all its children.
+  }
 }
 
 const decodeNames = Schema.decodeUnknownSync(
@@ -58,7 +81,7 @@ export const forwardShared = Effect.fn("SharedMcp.forward")(function* (
             ...headers,
             ":method": method,
             ":path": "/" + name,
-            "x-provider": NodeCrypto.createHash("sha256").update(provider).digest("hex"),
+            "x-provider": providerKey(provider),
           },
           revoked ? { signal: revoked } : {},
         );
@@ -143,6 +166,17 @@ async function serve(
   const name = h[":path"]?.slice(1);
   const provider = h["x-provider"];
   const method = h[":method"];
+  if (
+    method === "DELETE" &&
+    h[":path"] === releasePath &&
+    typeof provider === "string" &&
+    /^[a-f0-9]{64}$/u.test(provider)
+  ) {
+    channel.releaseProvider("Bearer " + provider);
+    stream.respond({ ":status": 204 });
+    stream.end();
+    return;
+  }
   if (
     !name ||
     !channel.names.includes(name) ||

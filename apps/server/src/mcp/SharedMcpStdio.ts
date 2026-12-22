@@ -181,9 +181,15 @@ export function sharedStdio(
   lookup: (name: string) => Promise<McpStdioTransport | undefined>,
 ) {
   const sessions = new Map<string, ReturnType<typeof launch>>();
+  // A release can arrive while an initialize request is reading its body or settings.
+  const starting = new Set<{ provider: string; released: boolean }>();
   const revisions = new Map<string, number>();
   let closed = false;
   return {
+    releaseProvider(provider: string) {
+      for (const pending of starting) if (pending.provider === provider) pending.released = true;
+      for (const [key, child] of sessions) if (key === child.name + "\0" + provider) child.stop();
+    },
     invalidate(pins: ReadonlyMap<string, string>) {
       for (const { name, pin } of grants) {
         if (pins.get(name) === pin) continue;
@@ -197,38 +203,52 @@ export function sharedStdio(
       if (!["POST", "DELETE"].includes(request.method)) return empty(405);
       const key = name + "\0" + provider;
       const id = request.headers.get(sessionHeader);
-      const message =
-        request.method === "POST" ? await readMessage(request).catch(() => empty(400)) : undefined;
-      if (message instanceof Response) return message;
-      // Recheck the command pin and current settings after receiving the complete request.
-      const revision = revisions.get(name);
-      const transport = await lookup(name).catch(() => undefined);
-      if (closed || request.signal.aborted || revision !== revisions.get(name)) return empty(403);
-      let current = sessions.get(key);
-      if (!transport) {
-        current?.stop();
-        return empty(404);
-      }
-      const discover = message?.method === "server/discover";
-      if (
-        (message?.method === "initialize" || (discover && !current)) &&
-        message?.id !== undefined &&
-        id === null
-      ) {
-        if (!current && sessions.size >= 32) return empty(429);
-        current?.stop();
-        try {
-          current = launch(name, discover, transport, () => sessions.delete(key));
-        } catch {
-          return empty(502);
+      const pending = { provider, released: false };
+      starting.add(pending);
+      try {
+        const message =
+          request.method === "POST"
+            ? await readMessage(request).catch(() => empty(400))
+            : undefined;
+        if (message instanceof Response) return message;
+        // Recheck the command pin and current settings after receiving the complete request.
+        const revision = revisions.get(name);
+        const transport = await lookup(name).catch(() => undefined);
+        if (
+          closed ||
+          pending.released ||
+          request.signal.aborted ||
+          revision !== revisions.get(name)
+        )
+          return empty(403);
+        let current = sessions.get(key);
+        if (!transport) {
+          current?.stop();
+          return empty(404);
         }
-        sessions.set(key, current);
-      } else if (!current || current.session !== id) return empty(404);
-      if (!message) {
-        current.stop();
-        return empty(204);
+        const discover = message?.method === "server/discover";
+        if (
+          (message?.method === "initialize" || (discover && !current)) &&
+          message?.id !== undefined &&
+          id === null
+        ) {
+          if (!current && sessions.size >= 32) return empty(429);
+          current?.stop();
+          try {
+            current = launch(name, discover, transport, () => sessions.delete(key));
+          } catch {
+            return empty(502);
+          }
+          sessions.set(key, current);
+        } else if (!current || current.session !== id) return empty(404);
+        if (!message) {
+          current.stop();
+          return empty(204);
+        }
+        return current.send(message, request.signal);
+      } finally {
+        starting.delete(pending);
       }
-      return current.send(message, request.signal);
     },
     dispose() {
       closed = true;

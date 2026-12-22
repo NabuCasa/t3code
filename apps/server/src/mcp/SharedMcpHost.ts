@@ -227,6 +227,7 @@ export const makeSharedHost = Effect.gen(function* () {
         },
       );
       return {
+        releaseProvider: stdio.releaseProvider,
         names: grants.map((g) => g.name),
         handle: (request: Request) => {
           if (closed) return Promise.resolve(new Response(null, { status: 403 }));

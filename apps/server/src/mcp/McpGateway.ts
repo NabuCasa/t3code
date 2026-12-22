@@ -14,6 +14,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 
+import { releaseProvider } from "./SharedMcp.ts";
 import * as McpClientOAuth from "./McpClientOAuth.ts";
 import type { McpThreadInvocationScope } from "./McpInvocationContext.ts";
 import { parseCredentialDestination } from "./mcpUpstreamDestination.ts";
@@ -149,8 +150,14 @@ const make = Effect.gen(function* () {
     });
   });
 
-  const endBinding = Effect.fn("McpGateway.endBinding")(function* (binding: ThreadBinding) {
-    binding.shared?.abort();
+  const endBinding = Effect.fn("McpGateway.endBinding")(function* (
+    binding: ThreadBinding,
+    keepProvider = false,
+  ) {
+    if (binding.shared) {
+      binding.shared.abort();
+      if (!keepProvider) releaseProvider(binding.credentialId);
+    }
     yield* Deferred.succeed(binding.revoked, undefined);
   });
   /** Removes bindings matching `drop` and ends their relays. */
@@ -166,7 +173,7 @@ const make = Effect.gen(function* () {
       return [removed, removed.length === 0 ? map : next] as const;
     }).pipe(
       Effect.flatMap((removed) =>
-        Effect.forEach(removed, endBinding, {
+        Effect.forEach(removed, (binding) => endBinding(binding), {
           discard: true,
         }),
       ),
@@ -225,7 +232,11 @@ const make = Effect.gen(function* () {
     });
     if (displaced !== undefined) {
       // A changed or raced route ends the displaced binding's relays immediately.
-      yield* endBinding(displaced);
+      // A refresh of other upstreams can keep the same provider and its stdio sessions.
+      yield* endBinding(
+        displaced,
+        input.shared === true && displaced.credentialId === input.credentialId,
+      );
     }
     if (!input.enabled) return input.tools;
     return agentTools(servers, input.tools.disabledSkills, input.tools.disabledAgentMcpServers);

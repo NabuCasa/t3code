@@ -923,6 +923,23 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
       mcpServers: {
         logs: { enabled: true, transport: logs.transport },
         ready: { enabled: true, transport: logs.transport },
+        local: {
+          enabled: true,
+          transport: {
+            type: "stdio",
+            command: "node",
+            env: [],
+            args: [
+              "-e",
+              `
+          require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
+            const {id}=JSON.parse(line);
+            console.log(JSON.stringify({jsonrpc:"2.0",id,result:{}}));
+          });
+        `,
+            ],
+          },
+        },
       },
     });
     const pipeGrants = yield* Effect.promise(() => host.list());
@@ -964,7 +981,7 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
     );
     assert.strictEqual(ack, "ready\n");
     yield* Effect.promise(() => connected.promise);
-    assert.deepStrictEqual(Shared.sharedNames(), ["t3-code", "logs", "ready"]);
+    assert.deepStrictEqual(Shared.sharedNames(), ["t3-code", "local", "logs", "ready"]);
     // A second desktop's automatic reconnect must not displace the first one.
     const takeover = yield* Effect.promise(
       () =>
@@ -991,7 +1008,7 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
         }),
     );
     assert.isFalse(takeover);
-    assert.deepStrictEqual(Shared.sharedNames(), ["t3-code", "logs", "ready"]);
+    assert.deepStrictEqual(Shared.sharedNames(), ["t3-code", "local", "logs", "ready"]);
     const advertised = Shared.withSharedServers(agentTools([], []), {
       endpoint: "http://localhost/mcp",
       authorizationHeader: "Bearer session-a",
@@ -1028,6 +1045,28 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
       const wrong = yield* call(guest.handler, path, { bearer: "session-a" });
       assert.strictEqual(wrong.status, 404);
     }
+    // Leave one provider live while more than the child limit come and go without DELETE.
+    const live = yield* call(guest.handler, pathFor("local"), { bearer: "session-b" });
+    const liveSession = live.headers.get("mcp-session-id")!;
+    yield* Effect.promise(() => live.text());
+    for (let i = 0; i < 33; i++) {
+      const credential = "short-" + i;
+      yield* attach(threadA, credential);
+      sessions.set(credential, scopeOf(threadA, credential));
+      const init = yield* call(guest.handler, pathFor("local"), { bearer: credential });
+      assert.strictEqual(init.status, 200);
+      yield* Effect.promise(() => init.text());
+      yield* gateway.revokeCredential(credential);
+      sessions.delete(credential);
+    }
+    const survivor = yield* call(guest.handler, pathFor("local"), {
+      bearer: "session-b",
+      headers: { "mcp-session-id": liveSession },
+      body: rpc("tools/list"),
+    });
+    assert.strictEqual(survivor.status, 200);
+    yield* Effect.promise(() => survivor.text());
+    yield* attach(threadA, "credential-a");
     const forwarded = yield* call(guest.handler, pathFor("t3-code"), { bearer: "session-a" });
     assert.strictEqual(yield* Effect.promise(() => forwarded.text()), "/mcp");
     const denied = yield* call(guest.handler, "/mcp/up/~other", {
