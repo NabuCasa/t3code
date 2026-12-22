@@ -1298,6 +1298,30 @@ it.live("isolates stdio sessions and never upgrades an anonymous host grant to O
       404,
     );
     assert.strictEqual((yield* call(channel.handle, path, { bearer, body })).status, 404);
+    // Stateless clients can skip discovery and repeat their first call after child cleanup.
+    const direct = {
+      bearer: "stateless",
+      headers: { "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/list" },
+      body: rpc("tools/list", 1, {
+        _meta: {
+          "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          "io.modelcontextprotocol/clientCapabilities": {},
+          "io.modelcontextprotocol/clientInfo": { name: "test", version: "1" },
+        },
+      }),
+    };
+    assert.strictEqual((yield* call(channel.handle, path, { ...direct, headers })).status, 404);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const listed = yield* call(channel.handle, path, direct);
+      assert.strictEqual(listed.status, 200);
+      assert.isNull(listed.headers.get("mcp-session-id"));
+      assert.include(yield* Effect.promise(() => listed.text()), "tools/list");
+      channel.releaseProvider("Bearer stateless");
+      assert.strictEqual(
+        (yield* call(channel.handle, path, { bearer: direct.bearer, body })).status,
+        404,
+      );
+    }
     const discover = yield* call(channel.handle, path, {
       bearer: "other",
       body: rpc("server/discover"),

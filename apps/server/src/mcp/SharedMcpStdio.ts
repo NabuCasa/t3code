@@ -12,7 +12,12 @@ import {
 const empty = (status: number) => new Response(null, { status });
 const sessionHeader = "mcp-session-id";
 type Id = number | string;
-type Message = { jsonrpc: string; method?: string; id?: Id; params?: { requestId?: Id } };
+type Message = {
+  jsonrpc: string;
+  method?: string;
+  id?: Id;
+  params?: { requestId?: Id; _meta?: Record<string, unknown> };
+};
 
 async function readMessage(request: Request): Promise<Message | Response> {
   if (!request.body) return empty(400);
@@ -226,16 +231,16 @@ export function sharedStdio(
           current?.stop();
           return empty(404);
         }
-        const discover = message?.method === "server/discover";
-        if (
-          (message?.method === "initialize" || (discover && !current)) &&
-          message?.id !== undefined &&
-          id === null
-        ) {
+        // Stateless requests carry their protocol on each message. Discovery is optional.
+        const initialize = message?.method === "initialize";
+        const stateless =
+          message?.method === "server/discover" ||
+          message?.params?._meta?.["io.modelcontextprotocol/protocolVersion"] === "2026-07-28";
+        if ((initialize || (stateless && !current)) && message?.id !== undefined && id === null) {
           if (!current && sessions.size >= 32) return empty(429);
           current?.stop();
           try {
-            current = launch(name, discover, transport, () => sessions.delete(key));
+            current = launch(name, !initialize, transport, () => sessions.delete(key));
           } catch {
             return empty(502);
           }
