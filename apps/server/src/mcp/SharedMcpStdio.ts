@@ -12,7 +12,7 @@ import {
 const empty = (status: number) => new Response(null, { status });
 const sessionHeader = "mcp-session-id";
 type Id = number | string;
-type Message = { jsonrpc: string; method?: string; id?: Id };
+type Message = { jsonrpc: string; method?: string; id?: Id; params?: { requestId?: Id } };
 
 async function readMessage(request: Request): Promise<Message | Response> {
   if (!request.body) return empty(400);
@@ -40,7 +40,10 @@ function launch(
   remove: () => void,
 ) {
   const session = sessionless ? null : NodeCrypto.randomUUID();
-  const pending = new Map<Id, (response: Response) => void>();
+  // A late response after cancellation must never settle a reused HTTP request ID.
+  let sequence = 0;
+  const wireIds = new Map<Id, number>();
+  const pending = new Map<number, { id: Id; finish: (response: Response) => void }>();
   // Inherit a small command-line environment, never the guest's environment or request headers.
   const { HOME, PATH, USER, LANG, XDG_CONFIG_HOME, XDG_DATA_HOME, XDG_RUNTIME_DIR } =
     NodeProcess.env;
@@ -76,7 +79,7 @@ function launch(
         /* already exited */
       }
     }
-    for (const finish of pending.values()) finish(empty(502));
+    for (const { finish } of pending.values()) finish(empty(502));
     pending.clear();
   };
   child.on("error", stop).once("exit", stop);
@@ -104,8 +107,10 @@ function launch(
           );
           continue;
         }
-        pending.get(message.id)?.(
-          new Response(line, {
+        const call = pending.get(message.id);
+        if (!call) continue;
+        call.finish(
+          new Response(JSON.stringify({ ...message, id: call.id }), {
             headers: {
               "content-type": "application/json",
               ...(session ? { [sessionHeader]: session } : {}),
@@ -124,19 +129,47 @@ function launch(
     send(message: Message, signal: AbortSignal) {
       const id = message.id;
       if (stopped || signal.aborted) return empty(404);
-      if (pending.size >= 64 || child.stdin.writableNeedDrain) return empty(429);
-      if (id !== undefined && pending.has(id)) return empty(409);
+      if ((id !== undefined && pending.size >= 64) || child.stdin.writableNeedDrain)
+        return empty(429);
+      if (id !== undefined && wireIds.has(id)) return empty(409);
       idle.refresh();
-      child.stdin.write(JSON.stringify(message) + "\n");
-      if (id === undefined) return empty(202);
+      if (id === undefined) {
+        if (message.method === "notifications/cancelled") {
+          const requestId = message.params?.requestId;
+          const target = requestId === undefined ? undefined : wireIds.get(requestId);
+          if (target === undefined) return empty(202);
+          pending.get(target)?.finish(empty(499));
+          message = { ...message, params: { ...message.params, requestId: target } };
+        }
+        child.stdin.write(JSON.stringify(message) + "\n");
+        return empty(202);
+      }
+      const wireId = ++sequence;
+      wireIds.set(id, wireId);
       return new Promise<Response>((resolve) => {
         const lifetime = AbortSignal.any([signal, AbortSignal.timeout(300000)]);
-        lifetime.addEventListener("abort", stop, { once: true });
-        pending.set(id, (response) => {
-          lifetime.removeEventListener("abort", stop);
-          pending.delete(id);
+        const finish = (response: Response) => {
+          lifetime.removeEventListener("abort", cancel);
+          wireIds.delete(id);
+          pending.delete(wireId);
           resolve(response);
-        });
+        };
+        const cancel = () => {
+          finish(empty(signal.aborted ? 499 : 504));
+          // HTTP cancellation closes one stream. Stdio multiplexes calls over one pipe.
+          if (message.method !== "initialize" && child.stdin.writable) {
+            child.stdin.write(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                method: "notifications/cancelled",
+                params: { requestId: wireId },
+              }) + "\n",
+            );
+          }
+        };
+        pending.set(wireId, { id, finish });
+        lifetime.addEventListener("abort", cancel, { once: true });
+        child.stdin.write(JSON.stringify({ ...message, id: wireId }) + "\n");
       });
     },
   };

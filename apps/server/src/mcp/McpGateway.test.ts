@@ -1200,8 +1200,16 @@ it.live("isolates stdio sessions and never upgrades an anonymous host grant to O
         "-e",
         `
       require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
-        const {id,method}=JSON.parse(line);
-        if(method!=="stall") console.log(JSON.stringify({id,jsonrpc:"2.0",result:{method}}));
+        const {id,method,params}=JSON.parse(line);
+        const reply=(id,method)=>console.log(JSON.stringify({id,jsonrpc:"2.0",result:{method}}));
+        if(method==="notifications/cancelled") {
+          global.cancelled=params.requestId;
+          if(global.sibling!==undefined) reply(global.sibling,"sibling");
+        } else if(method==="sibling") global.sibling=id;
+        else if(method!=="stall") {
+          if(method==="reuse") reply(global.cancelled,"late");
+          reply(id,method);
+        }
       });
     `,
       ],
@@ -1280,6 +1288,60 @@ it.live("isolates stdio sessions and never upgrades an anonymous host grant to O
     );
     assert.strictEqual((yield* call(reopened.handle, "/mcp/up/docs", { bearer })).status, 200);
     assert.isUndefined(upstream.hits.at(-1)?.headers.authorization);
+    yield* Effect.promise(async () => {
+      const abort = new AbortController();
+      const send = (method: string, id: number, signal?: AbortSignal) =>
+        channel.handle(
+          new Request("http://t3.local" + path, {
+            method: "POST",
+            headers: { authorization: "Bearer other" },
+            body: rpc(method, id),
+            ...(signal ? { signal } : {}),
+          }),
+        );
+      const cancelled = send("stall", 11, abort.signal);
+      const sibling = send("sibling", 12);
+      // This reply confirms both requests reached the sessionless child.
+      assert.strictEqual((await send("tools/list", 13)).status, 200);
+      abort.abort();
+      assert.strictEqual((await cancelled).status, 499);
+      assert.deepStrictEqual(await (await sibling).json(), {
+        id: 12,
+        jsonrpc: "2.0",
+        result: { method: "sibling" },
+      });
+      assert.deepStrictEqual(await (await send("reuse", 11)).json(), {
+        id: 11,
+        jsonrpc: "2.0",
+        result: { method: "reuse" },
+      });
+    });
+    yield* Effect.promise(async () => {
+      const send = (body: string) =>
+        channel.handle(
+          new Request("http://t3.local" + path, {
+            method: "POST",
+            headers: { ...headers, authorization: "Bearer " + bearer },
+            body,
+          }),
+        );
+      const stalled = send(rpc("stall", 22));
+      assert.strictEqual((await send(rpc("tools/list", 23))).status, 200);
+      const cancelled = await send(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: "notifications/cancelled",
+          params: { requestId: 22 },
+        }),
+      );
+      assert.strictEqual(cancelled.status, 202);
+      assert.strictEqual((await stalled).status, 499);
+      assert.deepStrictEqual(await (await send(rpc("reuse", 22))).json(), {
+        id: 22,
+        jsonrpc: "2.0",
+        result: { method: "reuse" },
+      });
+    });
     // A later reply on the same ordered pipe confirms the stalled call reached the child.
     const pending = yield* Effect.promise(async () => {
       const stalled = channel.handle(
