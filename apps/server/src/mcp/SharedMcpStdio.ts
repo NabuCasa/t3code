@@ -1,0 +1,175 @@
+// oxlint-disable effecttsgo/node-builtin-import -- Node pipe callbacks supervise a Linux process group for each stdio session.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
+import * as NodeTimers from "node:timers";
+import * as NodeProcess from "node:process";
+import { mcpServerVariableRecord, type McpStdioTransport } from "@t3tools/contracts";
+
+const empty = (status: number) => new Response(null, { status });
+const sessionHeader = "mcp-session-id";
+type Id = number | string;
+type Message = { jsonrpc: string; method?: string; id?: Id };
+
+async function readMessage(request: Request): Promise<Message | Response> {
+  if (!request.body) return empty(400);
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of request.body) {
+    size += chunk.length;
+    if (size > 8 * 1024 * 1024) return empty(413);
+    chunks.push(chunk);
+  }
+  const value = JSON.parse(Buffer.concat(chunks).toString());
+  if (
+    value?.jsonrpc !== "2.0" ||
+    typeof value.method !== "string" ||
+    (value.id !== undefined && !["number", "string"].includes(typeof value.id))
+  )
+    return empty(400);
+  return value;
+}
+
+function launch(transport: McpStdioTransport, remove: () => void) {
+  const session = NodeCrypto.randomUUID();
+  const pending = new Map<Id, (response: Response) => void>();
+  // Inherit a small command-line environment, never the guest's environment or request headers.
+  const { HOME, PATH, USER, LANG, XDG_CONFIG_HOME, XDG_DATA_HOME, XDG_RUNTIME_DIR } =
+    NodeProcess.env;
+  const child = NodeChildProcess.spawn(transport.command, transport.args, {
+    detached: true,
+    cwd: HOME,
+    stdio: ["pipe", "pipe", "ignore"],
+    env: {
+      HOME,
+      PATH,
+      USER,
+      LANG,
+      XDG_CONFIG_HOME,
+      XDG_DATA_HOME,
+      XDG_RUNTIME_DIR,
+      ...mcpServerVariableRecord(transport.env),
+    },
+  });
+  let stopped = false;
+  // oxlint-disable-next-line effecttsgo/global-timers -- This Node child process lives outside Effect fibers and refreshes its own idle timer.
+  const idle = NodeTimers.setTimeout(() => stop(), 15 * 60_000).unref();
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    NodeTimers.clearTimeout(idle);
+    remove();
+    child.stdin.destroy();
+    child.stdout.destroy();
+    if (child.pid) {
+      try {
+        NodeProcess.kill(-child.pid, "SIGKILL");
+      } catch {
+        /* already exited */
+      }
+    }
+    for (const finish of pending.values()) finish(empty(502));
+    pending.clear();
+  };
+  child.on("error", stop).once("exit", stop);
+  child.stdin.on("error", stop);
+  child.stdout.on("error", stop).once("end", stop);
+  let buffer = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    buffer += chunk;
+    if (buffer.length > 16 * 1024 * 1024) return stop();
+    let newline;
+    while ((newline = buffer.indexOf("\n")) !== -1) {
+      const line = buffer.slice(0, newline);
+      buffer = buffer.slice(newline + 1);
+      if (!line.trim()) continue;
+      try {
+        const message = JSON.parse(line);
+        if (message.jsonrpc !== "2.0" || message.id === undefined) continue;
+        if (message.method !== undefined) {
+          child.stdin.write(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: message.id,
+              error: { code: -32601, message: "Unsupported client method" },
+            }) + "\n",
+          );
+          continue;
+        }
+        pending.get(message.id)?.(
+          new Response(line, {
+            headers: { "content-type": "application/json", [sessionHeader]: session },
+          }),
+        );
+      } catch {
+        return stop();
+      }
+    }
+  });
+  return {
+    session,
+    stop,
+    send(message: Message, signal: AbortSignal) {
+      const id = message.id;
+      if (stopped || signal.aborted) return empty(404);
+      if (pending.size >= 64 || child.stdin.writableNeedDrain) return empty(429);
+      if (id !== undefined && pending.has(id)) return empty(409);
+      idle.refresh();
+      child.stdin.write(JSON.stringify(message) + "\n");
+      if (id === undefined) return empty(202);
+      return new Promise<Response>((resolve) => {
+        const lifetime = AbortSignal.any([signal, AbortSignal.timeout(300000)]);
+        lifetime.addEventListener("abort", stop, { once: true });
+        pending.set(id, (response) => {
+          lifetime.removeEventListener("abort", stop);
+          pending.delete(id);
+          resolve(response);
+        });
+      });
+    },
+  };
+}
+
+/** One bridge per approved pipe. A guest can select an approved name, never an executable. */
+export function sharedStdio(lookup: (name: string) => Promise<McpStdioTransport | undefined>) {
+  const sessions = new Map<string, ReturnType<typeof launch>>();
+  let closed = false;
+  return {
+    async handle(name: string, request: Request): Promise<Response> {
+      const provider = request.headers.get("authorization");
+      if (!provider || request.headers.has("origin")) return empty(403);
+      if (!["POST", "DELETE"].includes(request.method)) return empty(405);
+      const key = name + "\0" + provider;
+      const id = request.headers.get(sessionHeader);
+      const message =
+        request.method === "POST" ? await readMessage(request).catch(() => empty(400)) : undefined;
+      if (message instanceof Response) return message;
+      // Recheck the command pin and current settings after receiving the complete request.
+      const transport = await lookup(name).catch(() => undefined);
+      if (closed || request.signal.aborted) return empty(403);
+      let current = sessions.get(key);
+      if (!transport) {
+        current?.stop();
+        return empty(404);
+      }
+      if (message?.method === "initialize" && message.id !== undefined && !id) {
+        if (!current && sessions.size >= 32) return empty(429);
+        current?.stop();
+        try {
+          current = launch(transport, () => sessions.delete(key));
+        } catch {
+          return empty(502);
+        }
+        sessions.set(key, current);
+      } else if (!current || current.session !== id) return empty(404);
+      if (!message) {
+        current.stop();
+        return empty(204);
+      }
+      return current.send(message, request.signal);
+    },
+    dispose() {
+      closed = true;
+      for (const entry of sessions.values()) entry.stop();
+    },
+  };
+}

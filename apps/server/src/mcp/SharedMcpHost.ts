@@ -1,11 +1,17 @@
 import { environmentReferenceNames } from "./mcpEnvironmentReferences.ts";
+import { sharedStdio } from "./SharedMcpStdio.ts";
 import * as Shared from "./SharedMcp.ts";
 import { resolveAgentTools, agentTools } from "./resolveAgentTools.ts";
 import { ServerConfig } from "../config.ts";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Local pipe identity and destination pins.
 import * as NodeCrypto from "node:crypto";
 import * as NodeProcess from "node:process";
-import { ThreadId, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  type McpStdioTransport,
+  RuntimeMode,
+  ThreadId,
+  ProviderInstanceId,
+} from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
@@ -20,7 +26,10 @@ export class HostOrchestration extends Context.Service<
   HostOrchestration,
   {
     readonly pin: string;
-    readonly open: (id: string) => {
+    readonly open: (
+      id: string,
+      access?: RuntimeMode,
+    ) => {
       handler: (request: Request) => Promise<Response>;
       dispose: () => Promise<void>;
     };
@@ -29,6 +38,8 @@ export class HostOrchestration extends Context.Service<
 
 // Each desktop-approved pipe owns its own synthetic bindings. They are never
 // registered as T3 credentials and cannot authenticate to any public route.
+const stdioDestination = (t: McpStdioTransport) =>
+  "stdio\0" + JSON.stringify([t.command, t.args, t.env.map((v) => [v.name, v.value])]);
 const guestEnabled = NodeProcess.env.T3CODE_MCP_GUEST === "1";
 // Node HTTP/2 callbacks execute outside the startup fiber.
 const runChannel = Effect.runPromise;
@@ -48,22 +59,33 @@ export const makeSharedHost = Effect.gen(function* () {
         (target !== undefined && server.name !== target) ||
         server.name === "t3-code" ||
         server.name.length > 43 ||
-        server.transport.type !== "http" ||
-        server.transport.url.includes("${") ||
+        (server.transport.type === "http" && server.transport.url.includes("${")) ||
         environmentReferenceNames([server]).length > 0
       )
         continue;
-      const grant = {
-        name: server.name,
-        pin: NodeCrypto.createHash("sha256")
-          .update(server.name + "\0" + server.transport.url)
-          .digest("hex"),
-      };
-      if (grants && !grants.some((g) => g.name === grant.name && g.pin === grant.pin)) continue;
-      // Discovery and opening need a sign-in. For requests, gateway.route checks
-      // the target's current token itself on both sides of the body read.
-      if (target === undefined && !(yield* oauth.holdsToken(server))) continue;
-      result.push({ server, grant });
+      const transport = server.transport;
+      // Keep existing OAuth pins. Anonymous approvals can never acquire a bearer on sign-in.
+      const pin = (destination: string) =>
+        NodeCrypto.createHash("sha256")
+          .update(server.name + "\0" + destination)
+          .digest("hex");
+      const requested = grants?.find((g) => g.name === server.name);
+      if (grants && !requested) continue;
+      let anonymous = false;
+      let fingerprint: string;
+      if (transport.type === "stdio") {
+        fingerprint = pin(stdioDestination(transport));
+      } else {
+        const signed = pin(transport.url);
+        // On requests the gateway rechecks the signed route on both sides of the body read.
+        const signedIn =
+          target === undefined ? yield* oauth.holdsToken(server) : requested?.pin === signed;
+        if (!signedIn && !McpGateway.anonymousDestination(server)) continue;
+        anonymous = !signedIn;
+        fingerprint = signedIn ? signed : pin("anonymous\0" + transport.url);
+      }
+      if (requested && requested.pin !== fingerprint) continue;
+      result.push({ server, grant: { name: server.name, pin: fingerprint }, anonymous });
     }
     return result;
   });
@@ -79,15 +101,18 @@ export const makeSharedHost = Effect.gen(function* () {
     ],
     open: async (grants: Shared.Grant[]) => {
       const control =
-        orchestration && grants.some((g) => g.name === "t3-code" && g.pin === orchestration.pin)
-          ? orchestration
-          : undefined;
+        orchestration && grants.find((g) => g.name === "t3-code" && g.pin === orchestration.pin);
+      // The local control socket transports raw JSON outside the desktop IPC schema.
+      if (control?.access !== undefined && !RuntimeMode.literals.includes(control.access))
+        throw new Error("Invalid orchestration access");
       const selected = grants.some((g) => g.name !== "t3-code")
         ? await runChannel(eligible(grants))
         : [];
       if (!grants.length || selected.length + Number(!!control) !== grants.length)
         throw new Error("Approval expired");
-      const router = control?.open(NodeCrypto.randomUUID());
+      const router = control
+        ? orchestration?.open(NodeCrypto.randomUUID(), control.access)
+        : undefined;
       // Mark each binding busy through response consumption, including SSE.
       type Binding = { scope: Promise<McpGateway.GatewayScope>; users: number };
       const sessions = new Map<string, Binding>();
@@ -131,6 +156,7 @@ export const makeSharedHost = Effect.gen(function* () {
                 await runChannel(
                   gateway.route({
                     enabled: true,
+                    anonymous: current[0]?.anonymous === true,
                     threadId: scope.thread.threadId,
                     providerInstanceId: ProviderInstanceId.make("shared"),
                     credentialId: scope.thread.providerSessionId,
@@ -160,6 +186,11 @@ export const makeSharedHost = Effect.gen(function* () {
           ),
         );
       };
+      const stdio = sharedStdio(async (name) => {
+        const current = await runChannel(eligible(grants, name));
+        const transport = current[0]?.server.transport;
+        return transport?.type === "stdio" ? transport : undefined;
+      });
       const web = HttpRouter.toWebHandler(
         HttpRouter.add(
           "*",
@@ -178,10 +209,16 @@ export const makeSharedHost = Effect.gen(function* () {
             if (!router) return Promise.resolve(new Response(null, { status: 403 }));
             return router.handler(new Request("http://localhost/mcp", request));
           }
+          const name = new URL(request.url).pathname.slice(
+            McpGateway.MCP_GATEWAY_PATH_PREFIX.length,
+          );
+          if (selected.some((s) => s.server.name === name && s.server.transport.type === "stdio"))
+            return stdio.handle(name, request);
           return web.handler(request);
         },
         dispose: async () => {
           closed = true;
+          stdio.dispose();
           await Promise.allSettled([...sessions.values()].map(forget));
           await Promise.all([web.dispose(), router?.dispose()]);
         },

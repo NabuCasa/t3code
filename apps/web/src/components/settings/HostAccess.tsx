@@ -1,5 +1,6 @@
 import type { DesktopDevcontainer, DesktopGrant, DesktopGithubAccess } from "@t3tools/contracts";
-import { T, useGT } from "gt-react";
+import { runtimeModeConfig, runtimeModeOptions } from "../chat/runtimeModeConfig";
+import { T, useGT, useMessages } from "gt-react";
 import { useEffect, useState } from "react";
 import { Checkbox } from "../ui/checkbox";
 import { Button } from "../ui/button";
@@ -43,6 +44,9 @@ export function McpChoices({
   change: (next: readonly DesktopGrant[]) => void;
 }) {
   const orchestration = grants?.find((g) => g.name === "t3-code");
+  const m = useMessages();
+  const approved = selected.find((g) => g.pin === orchestration?.pin);
+  const mode = approved?.access ?? "approval-required";
   const servers = grants?.filter((g) => g.name !== "t3-code");
   const choice = (grant: DesktopGrant) => (
     <label key={grant.pin} className="mt-1 flex items-center gap-2 text-xs">
@@ -65,11 +69,36 @@ export function McpChoices({
       {orchestration ? (
         <div className="mb-3 space-y-1">
           {choice(orchestration)}
+          {approved ? (
+            <label className="flex items-center gap-2 text-xs">
+              <T>Maximum permissions</T>
+              <select
+                className="rounded border bg-background px-2 py-1"
+                disabled={disabled}
+                value={mode}
+                onChange={(event) => {
+                  const access = runtimeModeOptions.find((value) => value === event.target.value);
+                  if (access) change(selected.map((g) => (g === approved ? { ...g, access } : g)));
+                }}
+              >
+                {runtimeModeOptions.map((value) => (
+                  <option key={value} value={value}>
+                    {m(runtimeModeConfig[value].label)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+          {approved ? (
+            <p className="text-xs text-muted-foreground">
+              {m(runtimeModeConfig[mode].description)}
+            </p>
+          ) : null}
           <p className="text-xs text-muted-foreground">
             <T>
               Any process in this guest can read projects and threads, send messages and launch
-              threads on this desktop and its linked machines. New threads use approval-required
-              mode. Start a new guest session to use host-t3-code.
+              threads on this desktop and its linked machines. Start a new guest session to use
+              host-t3-code.
             </T>
           </p>
         </div>
@@ -83,9 +112,7 @@ export function McpChoices({
             tools, including writes.
           </T>
         ) : (
-          <T>
-            To share MCP, enable the gateway and sign in to an HTTP server in this desktop profile.
-          </T>
+          <T>Enable the MCP gateway and configure an HTTP or stdio server on this desktop.</T>
         )}
       </p>
       {servers?.map(choice)}

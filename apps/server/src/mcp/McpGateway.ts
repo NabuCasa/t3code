@@ -24,6 +24,7 @@ export const MCP_GATEWAY_PATH_PREFIX = "/mcp/up/";
 export interface McpGatewayUpstream {
   readonly name: ResolvedMcpServer["name"];
   readonly transport: McpHttpTransport;
+  readonly anonymous?: true;
 }
 
 export type GatewayScope = {
@@ -49,6 +50,8 @@ interface ThreadBinding {
 export interface McpGatewayRouteInput {
   readonly enabled: boolean;
   readonly shared?: boolean;
+  /** Only set by the private host pipe for an explicitly approved credential-free URL. */
+  readonly anonymous?: boolean;
   readonly providerInstanceId: ProviderInstanceId;
   readonly threadId: ThreadId;
   readonly credentialId: string;
@@ -105,6 +108,14 @@ export class McpGateway extends Context.Service<
     readonly threadsOffering: (name: string) => Effect.Effect<ReadonlyArray<ThreadId>>;
   }
 >()("t3/mcp/McpGateway") {}
+
+export const anonymousDestination = (server: ResolvedMcpServer): McpGatewayUpstream | undefined => {
+  const t = server.transport;
+  if (t.type !== "http" || t.oauth || t.headers.length || !URL.canParse(t.url)) return undefined;
+  const url = new URL(t.url);
+  if (url.username || url.password || !["http:", "https:"].includes(url.protocol)) return undefined;
+  return { name: server.name, transport: t, anonymous: true };
+};
 
 const asUpstream = (server: ResolvedMcpServer): McpGatewayUpstream | undefined =>
   server.transport.type === "http" && parseCredentialDestination(server.transport.url) !== undefined
@@ -170,13 +181,13 @@ const make = Effect.gen(function* () {
     const routed = new Set<string>();
     const servers: Array<ResolvedMcpServer> = [];
     for (const server of input.enabled ? input.tools.servers : []) {
-      const upstream = asUpstream(server);
+      const upstream = input.anonymous ? anonymousDestination(server) : asUpstream(server);
       if (upstream === undefined) {
         servers.push(withoutConfiguredSecret(server));
         continue;
       }
       candidates.set(server.name, upstream);
-      if (!(yield* oauth.holdsToken(server))) {
+      if (!upstream.anonymous && !(yield* oauth.holdsToken(server))) {
         servers.push(withoutConfiguredSecret(server));
         continue;
       }

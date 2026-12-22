@@ -1,3 +1,4 @@
+import type { RuntimeMode } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -47,7 +48,7 @@ export const layer = Layer.effect(
     const privateServices = services.pipe(
       Context.omit(HttpRouter.HttpRouter, SessionStore.SessionStore),
     );
-    const open = (id: string) =>
+    const open = (id: string, access: RuntimeMode = "approval-required") =>
       HttpRouter.toWebHandler(
         routes.pipe(
           Layer.provide(
@@ -64,7 +65,7 @@ export const layer = Layer.effect(
                     client: {
                       sessionId,
                       label: "Trusted guest",
-                      access: "approval-required" as const,
+                      access,
                     },
                   };
                 }),

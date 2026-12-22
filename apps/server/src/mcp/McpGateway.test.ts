@@ -849,10 +849,11 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
     assert.deepStrictEqual(yield* Effect.promise(referenced.list), []);
     const dispose = vi.fn(async () => {});
     const handler = vi.fn(async (request: Request) => new Response(new URL(request.url).pathname));
+    const openRouter = vi.fn(() => ({ handler, dispose }));
     const [host, settings] = yield* hostFor(logs.transport).pipe(
       Effect.provideService(SharedMcpHost.HostOrchestration, {
         pin: "orchestration-v1:desktop",
-        open: () => ({ handler, dispose }),
+        open: openRouter,
       }),
     );
     const choices = yield* Effect.promise(host.list);
@@ -879,6 +880,16 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
     assert.strictEqual((yield* invoke(approved)).status, 403);
     assert.strictEqual(handler.mock.calls.length, 1);
     assert.strictEqual(dispose.mock.calls.length, 1);
+    const elevated = yield* Effect.promise(() => host.open([{ ...control, access: "auto" }]));
+    assert.strictEqual(openRouter.mock.lastCall?.at(1), "auto");
+    yield* Effect.promise(elevated.dispose);
+    const invalid = yield* Effect.promise(() =>
+      host.open([{ ...control, access: "unknown" as never }]).then(
+        () => true,
+        () => false,
+      ),
+    );
+    assert.isFalse(invalid);
     const grants = choices.filter((g) => g.name !== control.name);
     const stale = yield* Effect.promise(() =>
       host.open([{ name: "logs", pin: "old-address" }]).then(
@@ -1175,4 +1186,110 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
     assert.strictEqual(yield* request(1, true), 404);
     assert.isTrue(upstream.hits.length > 0);
   }),
+);
+
+it.live("isolates stdio sessions and never upgrades an anonymous host grant to OAuth", () =>
+  Effect.gen(function* () {
+    const { services, upstream } = yield* setup;
+    const deps = Layer.succeedContext(services);
+    const http = { type: "http" as const, url: upstream.base + "/mcp", headers: [] };
+    const stdio = {
+      type: "stdio" as const,
+      command: "node",
+      args: [
+        "-e",
+        `
+      require("node:readline").createInterface({input:process.stdin}).on("line",line=>{
+        const {id,method}=JSON.parse(line);
+        if(method!=="stall") console.log(JSON.stringify({id,jsonrpc:"2.0",result:{method}}));
+      });
+    `,
+      ],
+      env: [],
+    };
+    const [host, settings] = yield* Effect.all([
+      SharedMcpHost.makeSharedHost,
+      ServerSettings.ServerSettingsService,
+    ]).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          deps,
+          registry,
+          FetchHttpClient.layer,
+          McpSignInNotices.layer.pipe(Layer.provide(deps)),
+          ServerSettings.ServerSettingsService.layerTest({
+            mcpGatewayEnabled: true,
+            mcpServers: {
+              docs: { enabled: true, transport: http },
+              local: { enabled: true, transport: stdio },
+              private: {
+                enabled: true,
+                transport: {
+                  ...http,
+                  headers: [{ name: "X-Key", value: "hidden", sensitive: true }],
+                },
+              },
+            },
+          }),
+        ),
+      ),
+    );
+    const grants = yield* Effect.promise(host.list);
+    assert.deepStrictEqual(grants.map((g) => g.name).sort(), ["docs", "local"]);
+    const channel = yield* Effect.acquireRelease(
+      Effect.promise(() => host.open(grants)),
+      (c) => Effect.promise(c.dispose),
+    );
+    const bearer = "provider";
+    const path = "/mcp/up/local";
+    const init = yield* call(channel.handle, path, { bearer });
+    assert.strictEqual(init.status, 200);
+    const headers = { "mcp-session-id": init.headers.get("mcp-session-id")! };
+    const body = rpc("tools/list");
+    assert.strictEqual(
+      (yield* call(channel.handle, path, { bearer: "other", headers, body })).status,
+      404,
+    );
+    const response = yield* call(channel.handle, path, { bearer, headers, body });
+    assert.include(yield* Effect.promise(() => response.text()), "tools/list");
+    const first = yield* call(channel.handle, "/mcp/up/docs", { bearer });
+    assert.strictEqual(first.status, 200);
+    assert.isUndefined(upstream.hits.at(-1)?.headers.authorization);
+    yield* signIn({ name: "docs", transport: http }).pipe(Effect.provide(services));
+    const second = yield* call(channel.handle, "/mcp/up/docs", { bearer });
+    assert.strictEqual(second.status, 200);
+    assert.isUndefined(upstream.hits.at(-1)?.headers.authorization);
+    // A later reply on the same ordered pipe confirms the stalled call reached the child.
+    const pending = yield* Effect.promise(async () => {
+      const stalled = channel.handle(
+        new Request("http://t3.local" + path, {
+          method: "POST",
+          headers: { ...headers, authorization: "Bearer " + bearer },
+          body: rpc("stall", 2),
+        }),
+      );
+      const probe = await channel.handle(
+        new Request("http://t3.local" + path, {
+          method: "POST",
+          headers: { ...headers, authorization: "Bearer " + bearer },
+          body: rpc("tools/list", 3),
+        }),
+      );
+      assert.strictEqual(probe.status, 200);
+      return { stalled };
+    });
+    yield* settings.updateSettings({
+      mcpServers: { local: { enabled: true, transport: { ...stdio, args: ["-v"] } } },
+    });
+    assert.strictEqual((yield* call(channel.handle, path, { bearer, headers, body })).status, 404);
+    assert.strictEqual((yield* Effect.promise(() => pending.stalled)).status, 502);
+    assert.isFalse(
+      yield* Effect.promise(() =>
+        host.open(grants).then(
+          () => true,
+          () => false,
+        ),
+      ),
+    );
+  }).pipe(Effect.scoped),
 );

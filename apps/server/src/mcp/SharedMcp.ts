@@ -7,16 +7,13 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeEvents from "node:events";
 import type { McpProviderSessionTools } from "@t3tools/provider-core/server/mcpSession";
 import { agentTools } from "./resolveAgentTools.ts";
-import { McpServerName } from "@t3tools/contracts";
+import { type DesktopGrant, McpServerName } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { HttpServerResponse } from "effect/http";
 
-export interface Grant {
-  name: string;
-  pin: string;
-}
+export type Grant = DesktopGrant;
 export interface Channel {
   names: string[];
   handle: (request: Request) => Promise<Response>;

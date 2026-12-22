@@ -2124,11 +2124,11 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect(
-  "restricts direct guest calls to the host orchestration allowlist and approval ceiling",
-  () =>
+it.effect.each([undefined, ...RuntimeMode.literals] as const)(
+  "restricts direct guest calls to the host orchestration allowlist and %s ceiling",
+  (access) =>
     Effect.gen(function* () {
-      const router = (yield* SharedMcpHost.HostOrchestration).open("guest");
+      const router = (yield* SharedMcpHost.HostOrchestration).open("guest", access);
       yield* Effect.addFinalizer(() => Effect.promise(router.dispose));
       const request = (method: string, params: unknown, session?: string) =>
         Effect.promise(() =>
@@ -2177,14 +2177,17 @@ it.effect(
       });
       expect(yield* call("t3_project_list")).toContain('"isError":false');
       expect(yield* call("t3_project_delete")).toContain("Tool 't3_project_delete' not found");
-      expect(
-        yield* call("t3_thread_launch", {
+      const launch = (runtimeMode: RuntimeMode) =>
+        call("t3_thread_launch", {
           title: "Guest test",
           scratch: true,
           message: "hello",
-          runtimeMode: "full-access",
-        }),
-      ).toContain("runtime_mode_escalation_denied");
+          runtimeMode,
+        });
+      // A permitted mode reaches model validation. This scratch request has no model.
+      expect(yield* launch(access ?? "approval-required")).toContain("Pass modelSelection");
+      if (access !== "full-access")
+        expect(yield* launch("full-access")).toContain("runtime_mode_escalation_denied");
     }).pipe(
       Effect.scoped,
       Effect.provide(
