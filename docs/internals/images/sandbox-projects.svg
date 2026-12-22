@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="432" viewBox="0 0 960 432" role="img" aria-labelledby="title desc">
+<title id="title">01   /   Open a repository</title>
+<desc id="desc">A devcontainer has threads directly below it. A folder runs on the sandbox server.</desc>
+<rect x="0" y="0" width="960" height="432" rx="16" fill="#f4f7fb" stroke="none"/>
+<g font-family="DejaVu Sans, sans-serif" font-size="16">
+<text x="28" y="38" fill="#172941" font-size="21" font-weight="700">01   /   Open a repository</text>
+<rect x="26" y="62" width="367" height="342" rx="10" fill="#172941" stroke="none"/>
+<text x="46" y="94" fill="#a9c3e7" font-size="13" font-weight="700">PROJECTS</text>
+<text x="46" y="133" fill="white" font-size="16" font-weight="700">−  Studio</text>
+<text x="275" y="133" fill="#a7c6f3" font-size="13" font-weight="400">Sandbox</text>
+<path d="M57 148 V337 H74 M57 177 H74 M57 280 H74 M90 195 V242 H105 M90 210 H105 M90 297 V309 H105" stroke="#758ea9" stroke-width="2" stroke-dasharray="none" fill="none"/>
+<rect x="75" y="154" width="304" height="36" rx="6" fill="#284f7b" stroke="none"/>
+<text x="82" y="177" fill="white" font-size="16" font-weight="700">−  Indexer</text>
+<text x="275" y="177" fill="#a7c6f3" font-size="13" font-weight="400">Devcontainer</text>
+<text x="112" y="215" fill="#e2edff" font-size="15" font-weight="400">Trace slow queries</text>
+<text x="112" y="247" fill="#e2edff" font-size="15" font-weight="400">Review search filters</text>
+<text x="82" y="284" fill="white" font-size="16" font-weight="700">−  Runbooks</text>
+<text x="275" y="284" fill="#a7c6f3" font-size="13" font-weight="400">Folder</text>
+<text x="112" y="314" fill="#e2edff" font-size="15" font-weight="400">Update install guide</text>
+<text x="82" y="346" fill="white" font-size="16" font-weight="700">+  Worker</text>
+<text x="275" y="346" fill="#a7c6f3" font-size="13" font-weight="400">Stopped</text>
+<text x="46" y="382" fill="#ffffff" font-size="16" font-weight="700">+  Test</text>
+<text x="275" y="382" fill="#a7c6f3" font-size="13" font-weight="400">Sandbox</text>
+<rect x="411" y="62" width="523" height="342" rx="10" fill="#ffffff" stroke="#cdd9e7"/>
+<text x="436" y="97" fill="#172941" font-size="20" font-weight="700">Open Worker in Studio</text>
+<text x="436" y="125" fill="#485f77" font-size="15" font-weight="400">Found .devcontainer/devcontainer.json</text>
+<rect x="435" y="147" width="475" height="76" rx="10" fill="white" stroke="#cdd9e7"/>
+<circle cx="460" cy="174" r="9" stroke="#485f77" stroke-width="2" fill="white"/>
+<text x="485" y="179" fill="#172941" font-size="16" font-weight="700">Open as folder</text>
+<text x="485" y="203" fill="#485f77" font-size="15" font-weight="400">Run threads on the Studio server.</text>
+<rect x="435" y="235" width="475" height="76" rx="10" fill="#edf4ff" stroke="#1853ae"/>
+<circle cx="460" cy="262" r="9" stroke="#1853ae" stroke-width="2" fill="white"/>
+<circle cx="460" cy="262" r="5" fill="#1853ae"/>
+<text x="485" y="267" fill="#1853ae" font-size="16" font-weight="700">Open as devcontainer</text>
+<text x="485" y="291" fill="#485f77" font-size="15" font-weight="400">Run threads inside Worker.</text>
+<rect x="435" y="351" width="16" height="16" rx="3" fill="#1853ae" stroke="none"/>
+<path d="M438 358 L442 363 L448 354" stroke="white" stroke-width="2" stroke-dasharray="none" fill="none"/>
+<text x="458" y="364" fill="#485f77" font-size="14" font-weight="400">Remember for this checkout</text>
+<text x="719" y="364" fill="#485f77" font-size="15" font-weight="400">Cancel</text>
+<rect x="800" y="337" width="108" height="42" rx="7" fill="#1853ae" stroke="none"/>
+<text x="830" y="364" fill="white" font-size="16" font-weight="700">Open</text>
+</g>
+</svg>
