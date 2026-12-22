@@ -45,6 +45,7 @@ export function McpChoices({
 }) {
   const orchestration = grants?.find((g) => g.name === "t3-code");
   const m = useMessages();
+  const gt = useGT();
   const approved = selected.find((g) => g.pin === orchestration?.pin);
   const mode = approved?.access ?? "approval-required";
   const servers = grants?.filter((g) => g.name !== "t3-code");
@@ -62,6 +63,7 @@ export function McpChoices({
         }
       />
       {grant.name === "t3-code" ? <T>Share host orchestration</T> : <span>host-{grant.name}</span>}
+      {grant.signedIn ? <span className="text-muted-foreground"> {gt`Signed in`}</span> : null}
     </label>
   );
   return (

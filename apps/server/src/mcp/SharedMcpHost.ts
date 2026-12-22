@@ -117,9 +117,11 @@ export const makeSharedHost = Effect.gen(function* () {
     identity: orchestration
       ? NodeCrypto.createHash("sha256").update(orchestration.pin).digest("hex")
       : undefined,
-    list: async (saved?: Shared.Grant[]) => [
+    list: async (saved?: Shared.Grant[]): Promise<Shared.Grant[]> => [
       ...(orchestration ? [{ name: "t3-code", pin: orchestration.pin }] : []),
-      ...(await runChannel(eligible(saved))).map((s) => s.grant),
+      ...(await runChannel(eligible(saved))).map(({ server, grant, anonymous }) =>
+        server.transport.type === "http" && !anonymous ? { ...grant, signedIn: true } : grant,
+      ),
     ],
     open: async (grants: Shared.Grant[]) => {
       const control =

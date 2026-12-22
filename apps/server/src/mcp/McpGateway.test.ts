@@ -1281,13 +1281,27 @@ it.live("isolates stdio sessions and never upgrades an anonymous host grant to O
     assert.isUndefined(upstream.hits.at(-1)?.headers.authorization);
     const saved = yield* Effect.promise(() => host.list(grants));
     assert.deepStrictEqual(saved, grants);
-    assert.notDeepEqual(yield* Effect.promise(() => host.list()), grants);
+    const offered = yield* Effect.promise(() => host.list());
+    assert.isTrue(offered.find((g) => g.name === "docs")?.signedIn);
+    assert.notStrictEqual(
+      offered.find((g) => g.name === "docs")?.pin,
+      saved.find((g) => g.name === "docs")?.pin,
+    );
     const reopened = yield* Effect.acquireRelease(
       Effect.promise(() => host.open(saved)),
       (c) => Effect.promise(c.dispose),
     );
-    assert.strictEqual((yield* call(reopened.handle, "/mcp/up/docs", { bearer })).status, 200);
+    upstream.refused.add("");
+    const denied = yield* call(reopened.handle, "/mcp/up/docs", { bearer });
+    assert.strictEqual(denied.status, 403);
+    assert.include(yield* Effect.promise(() => denied.text()), "host-docs (Signed in)");
     assert.isUndefined(upstream.hits.at(-1)?.headers.authorization);
+    const approved = yield* Effect.acquireRelease(
+      Effect.promise(() => host.open(offered)),
+      (c) => Effect.promise(c.dispose),
+    );
+    assert.strictEqual((yield* call(approved.handle, "/mcp/up/docs", { bearer })).status, 200);
+    assert.strictEqual(upstream.hits.at(-1)?.headers.authorization, "Bearer first");
     yield* Effect.promise(async () => {
       const abort = new AbortController();
       const send = (method: string, id: number, signal?: AbortSignal) =>

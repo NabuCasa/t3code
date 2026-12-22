@@ -1,3 +1,4 @@
+import type { DesktopGrant } from "@t3tools/contracts";
 import { HostAccess, useHostRoute } from "./HostAccess";
 import { Atom, AsyncResult } from "effect/reactivity";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
@@ -271,10 +272,10 @@ describe("AddEnvironmentDialog", () => {
   });
 
   it("shares only a selected host server and allows revoking it without reattaching", async () => {
-    const grant = { name: "logs", pin: "pinned" };
+    const grant = { name: "logs", pin: "pinned", signedIn: true };
     const control = { name: "t3-code", pin: "orchestration-v1:desktop" };
-    let shared: readonly (typeof grant)[] = [{ name: "logs", pin: "anonymous" }];
-    const update = vi.fn(async (_id: string, next: readonly (typeof grant)[]) => {
+    let shared: readonly DesktopGrant[] = [{ name: "logs", pin: "anonymous" }];
+    const update = vi.fn(async (_id: string, next: typeof shared) => {
       shared = next;
       return true;
     });
@@ -297,7 +298,7 @@ describe("AddEnvironmentDialog", () => {
       shareHostMcp: update,
     });
     await using _screen = await render(<HostAccess runtimeId="box" />);
-    const option = page.getByRole("checkbox", { name: "host-logs" });
+    const option = page.getByRole("checkbox", { name: "host-logs Signed in" });
     await expect.element(option).not.toBeChecked();
     // Signing in changes the offered pin. The existing anonymous pipe stays revocable.
     await userEvent.click(page.getByRole("button", { name: "Remove", exact: true }));

@@ -306,7 +306,14 @@ export const makeHandler = Effect.gen(function* () {
     const sent = yield* whileRouted(send(token.value));
     if (sent === undefined) return revokedResponse;
     let response = sent.value;
-    if (response.status === 401 && upstream.anonymous) return yield* signInRequired;
+    if (response.status === 401 && upstream.anonymous) {
+      // The guest cannot fix the host approval by refreshing its own credentials.
+      return refuse(
+        403,
+        "mcp_host_approval_required",
+        `${name} rejected anonymous access. On the desktop, sign in under Settings → Tools if needed. Then open Settings → Environments, select this guest, refresh Host access and select host-${name} (Signed in). Start a new guest session.`,
+      );
+    }
     if (response.status === 401) {
       // The upstream may have revoked it early: refresh once, then ask for a new sign-in.
       const next = yield* whileRouted(oauth.accessToken(upstream, token.value));

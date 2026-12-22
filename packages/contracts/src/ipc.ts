@@ -411,6 +411,8 @@ export const DesktopEnvironmentBootstrapSchema = Schema.Struct({
 export const DesktopGrantSchema = Schema.Struct({
   name: Schema.String,
   pin: Schema.String,
+  // Display hint only. The host verifies the chosen authentication mode against the pin.
+  signedIn: Schema.optionalKey(Schema.Boolean),
   // Only applies to host orchestration. Existing approvals remain supervised.
   access: Schema.optionalKey(RuntimeMode),
 });
