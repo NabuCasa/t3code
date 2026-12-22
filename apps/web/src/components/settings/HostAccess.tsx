@@ -1,7 +1,8 @@
 import type { DesktopDevcontainer, DesktopGrant, DesktopGithubAccess } from "@t3tools/contracts";
 import { runtimeModeConfig, runtimeModeOptions } from "../chat/runtimeModeConfig";
 import { T, useGT, useMessages } from "gt-react";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Checkbox } from "../ui/checkbox";
 import { Button } from "../ui/button";
 
@@ -46,8 +47,10 @@ export function McpChoices({
   const orchestration = grants?.find((g) => g.name === "t3-code");
   const m = useMessages();
   const gt = useGT();
+  const permissionLabel = useId();
   const approved = selected.find((g) => g.pin === orchestration?.pin);
   const mode = approved?.access ?? "approval-required";
+  const PermissionIcon = runtimeModeConfig[mode].icon;
   const servers = grants?.filter((g) => g.name !== "t3-code");
   const choice = (grant: DesktopGrant) => (
     <label key={grant.pin} className="mt-1 flex items-center gap-2 text-xs">
@@ -72,24 +75,37 @@ export function McpChoices({
         <div className="mb-3 space-y-1">
           {choice(orchestration)}
           {approved ? (
-            <label className="flex items-center gap-2 text-xs">
-              <T>Maximum permissions</T>
-              <select
-                className="rounded border bg-background px-2 py-1"
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span id={permissionLabel}>
+                <T>Maximum permissions</T>
+              </span>
+              <Select
                 disabled={disabled}
                 value={mode}
-                onChange={(event) => {
-                  const access = runtimeModeOptions.find((value) => value === event.target.value);
+                onValueChange={(access) => {
                   if (access) change(selected.map((g) => (g === approved ? { ...g, access } : g)));
                 }}
               >
-                {runtimeModeOptions.map((value) => (
-                  <option key={value} value={value}>
-                    {m(runtimeModeConfig[value].label)}
-                  </option>
-                ))}
-              </select>
-            </label>
+                <SelectTrigger size="sm" aria-labelledby={permissionLabel}>
+                  <PermissionIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                  <SelectValue>{m(runtimeModeConfig[mode].label)}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  {runtimeModeOptions.map((value) => {
+                    const option = runtimeModeConfig[value];
+                    const Icon = option.icon;
+                    return (
+                      <SelectItem key={value} value={value}>
+                        <span className="inline-flex items-center gap-1.5">
+                          <Icon className="size-3.5 shrink-0 text-muted-foreground" />
+                          {m(option.label)}
+                        </span>
+                      </SelectItem>
+                    );
+                  })}
+                </SelectPopup>
+              </Select>
+            </div>
           ) : null}
           {approved ? (
             <p className="text-xs text-muted-foreground">

@@ -315,9 +315,12 @@ describe("AddEnvironmentDialog", () => {
     await expect.element(orchestration).toBeChecked();
     expect(update).toHaveBeenLastCalledWith("box", [grant, control]);
     const ceiling = page.getByRole("combobox", { name: "Maximum permissions" });
-    await expect.element(ceiling).toHaveValue("approval-required");
-    await ceiling.selectOptions("auto");
-    await expect.element(ceiling).toHaveValue("auto");
+    await expect.element(ceiling).toHaveTextContent("Supervised");
+    (ceiling.element() as HTMLElement).focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(page.getByRole("option", { name: "Full access" })).toBeVisible();
+    await userEvent.keyboard("{Home}{ArrowDown}{ArrowDown}{Enter}");
+    await expect.element(ceiling).toHaveTextContent("Auto");
     expect(update).toHaveBeenLastCalledWith("box", [grant, { ...control, access: "auto" }]);
     await userEvent.click(page.getByRole("button", { name: "Revoke host MCP" }));
     await expect.element(option).not.toBeChecked();
