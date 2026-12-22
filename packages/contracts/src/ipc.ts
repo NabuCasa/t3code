@@ -1,3 +1,4 @@
+import { RuntimeMode } from "./providerPolicy.ts";
 import * as Schema from "effect/Schema";
 import type { DatabaseMigrationProgress } from "./server.ts";
 import type { PreviewCaptureFailureEncoded } from "./previewCapture.ts";
@@ -407,7 +408,14 @@ export const DesktopEnvironmentBootstrapSchema = Schema.Struct({
   bootstrapToken: Schema.optionalKey(Schema.String),
 });
 
-export const DesktopGrantSchema = Schema.Struct({ name: Schema.String, pin: Schema.String });
+export const DesktopGrantSchema = Schema.Struct({
+  name: Schema.String,
+  pin: Schema.String,
+  // Display hint only. The host verifies the chosen authentication mode against the pin.
+  signedIn: Schema.optionalKey(Schema.Boolean),
+  // Only applies to host orchestration. Existing approvals remain supervised.
+  access: Schema.optionalKey(RuntimeMode),
+});
 export type DesktopGrant = typeof DesktopGrantSchema.Type;
 // Existing routes store false for off and true for the host CLI. A string pins a keyring owner.
 export const DesktopGithubAccessSchema = Schema.Union([

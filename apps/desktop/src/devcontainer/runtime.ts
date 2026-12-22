@@ -208,8 +208,11 @@ function control(stateDir: string, message: object) {
     socket.on("data", read);
   });
 }
-export async function available(stateDir: string): Promise<DesktopGrant[]> {
-  const { socket, reply } = await control(stateDir, { list: true });
+export async function available(
+  stateDir: string,
+  saved?: readonly DesktopGrant[],
+): Promise<DesktopGrant[]> {
+  const { socket, reply } = await control(stateDir, { list: true, saved });
   socket.destroy();
   return JSON.parse(reply);
 }

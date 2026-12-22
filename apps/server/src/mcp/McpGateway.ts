@@ -14,6 +14,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 
+import { releaseProvider } from "./SharedMcp.ts";
 import * as McpClientOAuth from "./McpClientOAuth.ts";
 import type { McpThreadInvocationScope } from "./McpInvocationContext.ts";
 import { parseCredentialDestination } from "./mcpUpstreamDestination.ts";
@@ -24,6 +25,7 @@ export const MCP_GATEWAY_PATH_PREFIX = "/mcp/up/";
 export interface McpGatewayUpstream {
   readonly name: ResolvedMcpServer["name"];
   readonly transport: McpHttpTransport;
+  readonly anonymous?: true;
 }
 
 export type GatewayScope = {
@@ -49,6 +51,8 @@ interface ThreadBinding {
 export interface McpGatewayRouteInput {
   readonly enabled: boolean;
   readonly shared?: boolean;
+  /** Only set by the private host pipe for an explicitly approved credential-free URL. */
+  readonly anonymous?: boolean;
   readonly providerInstanceId: ProviderInstanceId;
   readonly threadId: ThreadId;
   readonly credentialId: string;
@@ -106,6 +110,14 @@ export class McpGateway extends Context.Service<
   }
 >()("t3/mcp/McpGateway") {}
 
+export const anonymousDestination = (server: ResolvedMcpServer): McpGatewayUpstream | undefined => {
+  const t = server.transport;
+  if (t.type !== "http" || t.oauth || t.headers.length || !URL.canParse(t.url)) return undefined;
+  const url = new URL(t.url);
+  if (url.username || url.password || !["http:", "https:"].includes(url.protocol)) return undefined;
+  return { name: server.name, transport: t, anonymous: true };
+};
+
 const asUpstream = (server: ResolvedMcpServer): McpGatewayUpstream | undefined =>
   server.transport.type === "http" && parseCredentialDestination(server.transport.url) !== undefined
     ? { name: server.name, transport: server.transport }
@@ -138,8 +150,14 @@ const make = Effect.gen(function* () {
     });
   });
 
-  const endBinding = Effect.fn("McpGateway.endBinding")(function* (binding: ThreadBinding) {
-    binding.shared?.abort();
+  const endBinding = Effect.fn("McpGateway.endBinding")(function* (
+    binding: ThreadBinding,
+    keepProvider = false,
+  ) {
+    if (binding.shared) {
+      binding.shared.abort();
+      if (!keepProvider) releaseProvider(binding.credentialId);
+    }
     yield* Deferred.succeed(binding.revoked, undefined);
   });
   /** Removes bindings matching `drop` and ends their relays. */
@@ -155,7 +173,7 @@ const make = Effect.gen(function* () {
       return [removed, removed.length === 0 ? map : next] as const;
     }).pipe(
       Effect.flatMap((removed) =>
-        Effect.forEach(removed, endBinding, {
+        Effect.forEach(removed, (binding) => endBinding(binding), {
           discard: true,
         }),
       ),
@@ -170,13 +188,13 @@ const make = Effect.gen(function* () {
     const routed = new Set<string>();
     const servers: Array<ResolvedMcpServer> = [];
     for (const server of input.enabled ? input.tools.servers : []) {
-      const upstream = asUpstream(server);
+      const upstream = input.anonymous ? anonymousDestination(server) : asUpstream(server);
       if (upstream === undefined) {
         servers.push(withoutConfiguredSecret(server));
         continue;
       }
       candidates.set(server.name, upstream);
-      if (!(yield* oauth.holdsToken(server))) {
+      if (!upstream.anonymous && !(yield* oauth.holdsToken(server))) {
         servers.push(withoutConfiguredSecret(server));
         continue;
       }
@@ -214,7 +232,11 @@ const make = Effect.gen(function* () {
     });
     if (displaced !== undefined) {
       // A changed or raced route ends the displaced binding's relays immediately.
-      yield* endBinding(displaced);
+      // A refresh of other upstreams can keep the same provider and its stdio sessions.
+      yield* endBinding(
+        displaced,
+        input.shared === true && displaced.credentialId === input.credentialId,
+      );
     }
     if (!input.enabled) return input.tools;
     return agentTools(servers, input.tools.disabledSkills, input.tools.disabledAgentMcpServers);

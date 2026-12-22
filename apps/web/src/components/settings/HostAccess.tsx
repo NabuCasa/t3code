@@ -1,6 +1,8 @@
 import type { DesktopDevcontainer, DesktopGrant, DesktopGithubAccess } from "@t3tools/contracts";
-import { T, useGT } from "gt-react";
-import { useEffect, useState } from "react";
+import { runtimeModeConfig, runtimeModeOptions } from "../chat/runtimeModeConfig";
+import { T, useGT, useMessages } from "gt-react";
+import { useEffect, useId, useState } from "react";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Checkbox } from "../ui/checkbox";
 import { Button } from "../ui/button";
 
@@ -43,6 +45,12 @@ export function McpChoices({
   change: (next: readonly DesktopGrant[]) => void;
 }) {
   const orchestration = grants?.find((g) => g.name === "t3-code");
+  const m = useMessages();
+  const gt = useGT();
+  const permissionLabel = useId();
+  const approved = selected.find((g) => g.pin === orchestration?.pin);
+  const mode = approved?.access ?? "approval-required";
+  const PermissionIcon = runtimeModeConfig[mode].icon;
   const servers = grants?.filter((g) => g.name !== "t3-code");
   const choice = (grant: DesktopGrant) => (
     <label key={grant.pin} className="mt-1 flex items-center gap-2 text-xs">
@@ -58,6 +66,7 @@ export function McpChoices({
         }
       />
       {grant.name === "t3-code" ? <T>Share host orchestration</T> : <span>host-{grant.name}</span>}
+      {grant.signedIn ? <span className="text-muted-foreground"> {gt`Signed in`}</span> : null}
     </label>
   );
   return (
@@ -65,11 +74,49 @@ export function McpChoices({
       {orchestration ? (
         <div className="mb-3 space-y-1">
           {choice(orchestration)}
+          {approved ? (
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span id={permissionLabel}>
+                <T>Maximum permissions</T>
+              </span>
+              <Select
+                disabled={disabled}
+                value={mode}
+                onValueChange={(access) => {
+                  if (access) change(selected.map((g) => (g === approved ? { ...g, access } : g)));
+                }}
+              >
+                <SelectTrigger size="sm" aria-labelledby={permissionLabel}>
+                  <PermissionIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                  <SelectValue>{m(runtimeModeConfig[mode].label)}</SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  {runtimeModeOptions.map((value) => {
+                    const option = runtimeModeConfig[value];
+                    const Icon = option.icon;
+                    return (
+                      <SelectItem key={value} value={value}>
+                        <span className="inline-flex items-center gap-1.5">
+                          <Icon className="size-3.5 shrink-0 text-muted-foreground" />
+                          {m(option.label)}
+                        </span>
+                      </SelectItem>
+                    );
+                  })}
+                </SelectPopup>
+              </Select>
+            </div>
+          ) : null}
+          {approved ? (
+            <p className="text-xs text-muted-foreground">
+              {m(runtimeModeConfig[mode].description)}
+            </p>
+          ) : null}
           <p className="text-xs text-muted-foreground">
             <T>
               Any process in this guest can read projects and threads, send messages and launch
-              threads on this desktop and its linked machines. New threads use approval-required
-              mode. Start a new guest session to use host-t3-code.
+              threads on this desktop and its linked machines. Start a new guest session to use
+              host-t3-code.
             </T>
           </p>
         </div>
@@ -83,9 +130,7 @@ export function McpChoices({
             tools, including writes.
           </T>
         ) : (
-          <T>
-            To share MCP, enable the gateway and sign in to an HTTP server in this desktop profile.
-          </T>
+          <T>Enable the MCP gateway and configure an HTTP or stdio server on this desktop.</T>
         )}
       </p>
       {servers?.map(choice)}
@@ -172,11 +217,19 @@ export function HostAccess({ runtimeId }: { runtimeId: string }) {
             change={share}
           />
           {runtime.shared
-            ?.filter((g) => !runtime.activeMcp?.some((a) => a.pin === g.pin))
+            ?.filter(
+              (g) =>
+                !runtime.activeMcp?.some((a) => a.pin === g.pin) ||
+                !choices?.some((choice) => choice.pin === g.pin),
+            )
             .map((grant) => (
               <div key={grant.pin} className="flex items-center gap-2 text-muted-foreground">
                 <span>host-{grant.name}</span>
-                <T>Saved · Not connected</T>
+                {runtime.activeMcp?.some((a) => a.pin === grant.pin) ? (
+                  <T>Connected</T>
+                ) : (
+                  <T>Saved · Not connected</T>
+                )}
                 {!choices?.some((g) => g.pin === grant.pin) ? (
                   <Button
                     size="sm"

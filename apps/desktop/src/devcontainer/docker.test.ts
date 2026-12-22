@@ -336,6 +336,25 @@ it("keeps offline approvals and port choices through catalog rewrites and persis
     expect(JSON.parse(rewritten).devcontainers[0]).toMatchObject({ id, grants, apps });
 
     using revoke = vi.spyOn(Runtime, "revoke");
+    const control = { name: "t3-code", pin: "orchestration-v1:desktop" };
+    const elevated = { ...control, access: "full-access" as const };
+    _servers.mockResolvedValueOnce([control]);
+    const upgrade = await prepareHostMcp("/unused", id, [...grants, elevated]).validate();
+    const upgraded = upgrade.catalog(rewritten);
+    upgrade.commit();
+    closeAll();
+    await restoreRoutes(upgraded, "0.1.17", "/unused");
+    expect(JSON.parse(withRoutes(upgraded)).devcontainers[0].grants).toEqual([...grants, elevated]);
+    revoke.mockClear();
+    const downgrade = prepareHostMcp("/unused", id, [...grants, control]);
+    expect(revoke).toHaveBeenCalledWith(id);
+    const reducedAccess = (await downgrade.validate()).catalog(upgraded);
+    closeAll();
+    await restoreRoutes(reducedAccess, "0.1.17", "/unused");
+    expect(JSON.parse(withRoutes(reducedAccess)).devcontainers[0].grants).toEqual([
+      ...grants,
+      control,
+    ]);
     const replace = prepareHostMcp("/unused", id, [{ name: "logs", pin: "moved" }]);
     const retained = replace.reduction!(rewritten);
     await expect(replace.validate()).rejects.toThrow();

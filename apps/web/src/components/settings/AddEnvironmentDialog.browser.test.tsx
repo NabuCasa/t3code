@@ -1,3 +1,4 @@
+import type { DesktopGrant } from "@t3tools/contracts";
 import { HostAccess, useHostRoute } from "./HostAccess";
 import { Atom, AsyncResult } from "effect/reactivity";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
@@ -271,10 +272,10 @@ describe("AddEnvironmentDialog", () => {
   });
 
   it("shares only a selected host server and allows revoking it without reattaching", async () => {
-    const grant = { name: "logs", pin: "pinned" };
+    const grant = { name: "logs", pin: "pinned", signedIn: true };
     const control = { name: "t3-code", pin: "orchestration-v1:desktop" };
-    let shared: readonly (typeof grant)[] = [];
-    const update = vi.fn(async (_id: string, next: readonly (typeof grant)[]) => {
+    let shared: readonly DesktopGrant[] = [{ name: "logs", pin: "anonymous" }];
+    const update = vi.fn(async (_id: string, next: typeof shared) => {
       shared = next;
       return true;
     });
@@ -289,6 +290,7 @@ describe("AddEnvironmentDialog", () => {
           folder: "sbx · test",
           running: true,
           shared,
+          activeMcp: shared,
         },
       ],
       attachDevcontainer: attach,
@@ -296,8 +298,12 @@ describe("AddEnvironmentDialog", () => {
       shareHostMcp: update,
     });
     await using _screen = await render(<HostAccess runtimeId="box" />);
-    const option = page.getByRole("checkbox", { name: "host-logs" });
+    const option = page.getByRole("checkbox", { name: "host-logs Signed in" });
     await expect.element(option).not.toBeChecked();
+    // Signing in changes the offered pin. The existing anonymous pipe stays revocable.
+    await userEvent.click(page.getByRole("button", { name: "Remove", exact: true }));
+    expect(update).toHaveBeenLastCalledWith("box", []);
+    await expect.element(option).toBeEnabled();
     (option.element() as HTMLElement).focus();
     await userEvent.keyboard(" ");
     await expect.element(option).toBeChecked();
@@ -308,9 +314,17 @@ describe("AddEnvironmentDialog", () => {
     await userEvent.keyboard(" ");
     await expect.element(orchestration).toBeChecked();
     expect(update).toHaveBeenLastCalledWith("box", [grant, control]);
+    const ceiling = page.getByRole("combobox", { name: "Maximum permissions" });
+    await expect.element(ceiling).toHaveTextContent("Supervised");
+    (ceiling.element() as HTMLElement).focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(page.getByRole("option", { name: "Full access" })).toBeVisible();
+    await userEvent.keyboard("{Home}{ArrowDown}{ArrowDown}{Enter}");
+    await expect.element(ceiling).toHaveTextContent("Auto");
+    expect(update).toHaveBeenLastCalledWith("box", [grant, { ...control, access: "auto" }]);
     await userEvent.click(page.getByRole("button", { name: "Revoke host MCP" }));
     await expect.element(option).not.toBeChecked();
-    expect(update).toHaveBeenLastCalledWith("box", [control]);
+    expect(update).toHaveBeenLastCalledWith("box", [{ ...control, access: "auto" }]);
     await expect.element(orchestration).toBeChecked();
     (orchestration.element() as HTMLElement).focus();
     await userEvent.keyboard(" ");

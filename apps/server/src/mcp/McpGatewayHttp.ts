@@ -236,11 +236,11 @@ export const makeHandler = Effect.gen(function* () {
     );
     // Scoped to this request, so an agent that hangs up cancels the upstream call too.
     const http = HttpClient.withScope(client);
-    const send = (token: string) => {
+    const send = (token: string | undefined) => {
       let outgoing = HttpClientRequest.make(method)(upstream.transport.url).pipe(
         HttpClientRequest.setHeaders({ ...configured, ...forwarded }),
-        HttpClientRequest.bearerToken(token),
       );
+      if (token !== undefined) outgoing = HttpClientRequest.bearerToken(outgoing, token);
       if (body !== undefined) {
         outgoing = HttpClientRequest.bodyUint8Array(
           outgoing,
@@ -297,13 +297,23 @@ export const makeHandler = Effect.gen(function* () {
       }),
     ).pipe(Effect.map((result) => result?.value ?? revokedResponse));
 
-    const token = yield* whileRouted(oauth.accessToken(upstream));
+    const token = upstream.anonymous
+      ? { value: undefined }
+      : yield* whileRouted(oauth.accessToken(upstream));
     if (token === undefined) return revokedResponse;
-    if (token.value === undefined) return yield* signInRequired;
+    if (token.value === undefined && !upstream.anonymous) return yield* signInRequired;
     if (!(yield* authorized)) return revokedResponse;
     const sent = yield* whileRouted(send(token.value));
     if (sent === undefined) return revokedResponse;
     let response = sent.value;
+    if (response.status === 401 && upstream.anonymous) {
+      // The guest cannot fix the host approval by refreshing its own credentials.
+      return refuse(
+        403,
+        "mcp_host_approval_required",
+        `${name} rejected anonymous access. On the desktop, sign in under Settings → Tools if needed. Then open Settings → Environments, select this guest, refresh Host access and select host-${name} (Signed in). Start a new guest session.`,
+      );
+    }
     if (response.status === 401) {
       // The upstream may have revoked it early: refresh once, then ask for a new sign-in.
       const next = yield* whileRouted(oauth.accessToken(upstream, token.value));

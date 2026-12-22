@@ -7,7 +7,12 @@ import * as Runtime from "./runtime.ts";
 import { githubOwner, prepareGithub, shareGithub, verifyGithubMode } from "./github.ts";
 import * as NodeNet from "node:net";
 import { buildRemoteLaunchScript } from "@t3tools/ssh/tunnel";
-import type { DesktopDevcontainer, DesktopGithubAccess, DesktopGrant } from "@t3tools/contracts";
+import {
+  isRuntimeModeAbove,
+  type DesktopDevcontainer,
+  type DesktopGithubAccess,
+  type DesktopGrant,
+} from "@t3tools/contracts";
 
 function docker(args: string[], script?: string, command = "docker") {
   return new Promise<string>((resolve, reject) => {
@@ -255,8 +260,15 @@ function revokeShare(id: string) {
 export function eligibleGrants(saved: readonly DesktopGrant[], available: readonly DesktopGrant[]) {
   return saved.filter((g) => available.some((a) => a.name === g.name && a.pin === g.pin));
 }
+function sameGrant(a: DesktopGrant, b: DesktopGrant | undefined) {
+  return (
+    a.name === b?.name &&
+    a.pin === b.pin &&
+    (a.access ?? "approval-required") === (b.access ?? "approval-required")
+  );
+}
 function sameGrants(a: readonly DesktopGrant[], b: readonly DesktopGrant[]) {
-  return a.length === b.length && a.every((g, i) => g.name === b[i]?.name && g.pin === b[i]?.pin);
+  return a.length === b.length && a.every((g, i) => sameGrant(g, b[i]));
 }
 
 async function reconnectMcp(f: Forward) {
@@ -272,7 +284,7 @@ async function reconnectMcp(f: Forward) {
   const controller = new AbortController();
   pendingShares.set(id, controller);
   try {
-    const approved = eligibleGrants(f.grants, await Runtime.available(f.stateDir));
+    const approved = eligibleGrants(f.grants, await Runtime.available(f.stateDir, f.grants));
     controller.signal.throwIfAborted();
     if (sameGrants(approved, Runtime.active(id))) return;
     Runtime.revoke(id);
@@ -299,8 +311,17 @@ function reduceHostMcp(id: string, requested: readonly DesktopGrant[]) {
   const f = forwards.get(id);
   const route = currentRoute(id);
   if (!route?.grants) return;
-  const retained = eligibleGrants(route.grants, requested);
-  if (retained.length === route.grants.length) return;
+  // Apply lower ceilings even offline. Keep the old ceiling until an upgrade is saved.
+  const retained = route.grants.flatMap((old) => {
+    const next = requested.find((g) => g.name === old.name && g.pin === old.pin);
+    if (!next) return [];
+    return [
+      isRuntimeModeAbove(old.access ?? "approval-required", next.access ?? "approval-required")
+        ? next
+        : old,
+    ];
+  });
+  if (sameGrants(retained, route.grants)) return;
   route.grants = retained;
   if (f?.saved) {
     revokeShare(id);
@@ -332,9 +353,7 @@ export function prepareHostMcp(stateDir: string, id: string, grants: readonly De
   reduceHostMcp(id, grants);
   const f = forwards.get(id);
   const existing = currentRoute(id)?.grants ?? [];
-  const additions = grants.filter(
-    (g) => !existing.some((old) => old.name === g.name && old.pin === g.pin),
-  );
+  const additions = grants.filter((g) => !existing.some((old) => sameGrant(old, g)));
   return {
     reduction: additions.length
       ? (raw: string) => {
