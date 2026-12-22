@@ -3,7 +3,11 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeTimers from "node:timers";
 import * as NodeProcess from "node:process";
-import { mcpServerVariableRecord, type McpStdioTransport } from "@t3tools/contracts";
+import {
+  mcpServerVariableRecord,
+  type DesktopGrant,
+  type McpStdioTransport,
+} from "@t3tools/contracts";
 
 const empty = (status: number) => new Response(null, { status });
 const sessionHeader = "mcp-session-id";
@@ -29,8 +33,13 @@ async function readMessage(request: Request): Promise<Message | Response> {
   return value;
 }
 
-function launch(transport: McpStdioTransport, remove: () => void) {
-  const session = NodeCrypto.randomUUID();
+function launch(
+  name: string,
+  sessionless: boolean,
+  transport: McpStdioTransport,
+  remove: () => void,
+) {
+  const session = sessionless ? null : NodeCrypto.randomUUID();
   const pending = new Map<Id, (response: Response) => void>();
   // Inherit a small command-line environment, never the guest's environment or request headers.
   const { HOME, PATH, USER, LANG, XDG_CONFIG_HOME, XDG_DATA_HOME, XDG_RUNTIME_DIR } =
@@ -97,7 +106,10 @@ function launch(transport: McpStdioTransport, remove: () => void) {
         }
         pending.get(message.id)?.(
           new Response(line, {
-            headers: { "content-type": "application/json", [sessionHeader]: session },
+            headers: {
+              "content-type": "application/json",
+              ...(session ? { [sessionHeader]: session } : {}),
+            },
           }),
         );
       } catch {
@@ -106,6 +118,7 @@ function launch(transport: McpStdioTransport, remove: () => void) {
     }
   });
   return {
+    name,
     session,
     stop,
     send(message: Message, signal: AbortSignal) {
@@ -130,10 +143,21 @@ function launch(transport: McpStdioTransport, remove: () => void) {
 }
 
 /** One bridge per approved pipe. A guest can select an approved name, never an executable. */
-export function sharedStdio(lookup: (name: string) => Promise<McpStdioTransport | undefined>) {
+export function sharedStdio(
+  grants: readonly DesktopGrant[],
+  lookup: (name: string) => Promise<McpStdioTransport | undefined>,
+) {
   const sessions = new Map<string, ReturnType<typeof launch>>();
+  const revisions = new Map<string, number>();
   let closed = false;
   return {
+    invalidate(pins: ReadonlyMap<string, string>) {
+      for (const { name, pin } of grants) {
+        if (pins.get(name) === pin) continue;
+        revisions.set(name, (revisions.get(name) ?? 0) + 1);
+        for (const child of sessions.values()) if (child.name === name) child.stop();
+      }
+    },
     async handle(name: string, request: Request): Promise<Response> {
       const provider = request.headers.get("authorization");
       if (!provider || request.headers.has("origin")) return empty(403);
@@ -144,18 +168,24 @@ export function sharedStdio(lookup: (name: string) => Promise<McpStdioTransport 
         request.method === "POST" ? await readMessage(request).catch(() => empty(400)) : undefined;
       if (message instanceof Response) return message;
       // Recheck the command pin and current settings after receiving the complete request.
+      const revision = revisions.get(name);
       const transport = await lookup(name).catch(() => undefined);
-      if (closed || request.signal.aborted) return empty(403);
+      if (closed || request.signal.aborted || revision !== revisions.get(name)) return empty(403);
       let current = sessions.get(key);
       if (!transport) {
         current?.stop();
         return empty(404);
       }
-      if (message?.method === "initialize" && message.id !== undefined && !id) {
+      const discover = message?.method === "server/discover";
+      if (
+        (message?.method === "initialize" || (discover && !current)) &&
+        message?.id !== undefined &&
+        id === null
+      ) {
         if (!current && sessions.size >= 32) return empty(429);
         current?.stop();
         try {
-          current = launch(transport, () => sessions.delete(key));
+          current = launch(name, discover, transport, () => sessions.delete(key));
         } catch {
           return empty(502);
         }

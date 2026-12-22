@@ -846,7 +846,7 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
       ...logs.transport,
       headers: [{ name: "X-Key", value: "${HOST_KEY}", sensitive: false }],
     });
-    assert.deepStrictEqual(yield* Effect.promise(referenced.list), []);
+    assert.deepStrictEqual(yield* Effect.promise(() => referenced.list()), []);
     const dispose = vi.fn(async () => {});
     const handler = vi.fn(async (request: Request) => new Response(new URL(request.url).pathname));
     const openRouter = vi.fn(() => ({ handler, dispose }));
@@ -856,7 +856,7 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
         open: openRouter,
       }),
     );
-    const choices = yield* Effect.promise(host.list);
+    const choices = yield* Effect.promise(() => host.list());
     const control = choices.find((g) => g.name === "t3-code")!;
     assert.isDefined(control);
     const invoke = (channel: Shared.Channel) =>
@@ -925,7 +925,7 @@ it.live("isolates host grants and upstream sessions across guest pipes", () =>
         ready: { enabled: true, transport: logs.transport },
       },
     });
-    const pipeGrants = yield* Effect.promise(host.list);
+    const pipeGrants = yield* Effect.promise(() => host.list());
     const pipe = yield* Effect.acquireRelease(
       Effect.promise(
         () =>
@@ -1234,7 +1234,7 @@ it.live("isolates stdio sessions and never upgrades an anonymous host grant to O
         ),
       ),
     );
-    const grants = yield* Effect.promise(host.list);
+    const grants = yield* Effect.promise(() => host.list());
     assert.deepStrictEqual(grants.map((g) => g.name).sort(), ["docs", "local"]);
     const channel = yield* Effect.acquireRelease(
       Effect.promise(() => host.open(grants)),
@@ -1250,6 +1250,18 @@ it.live("isolates stdio sessions and never upgrades an anonymous host grant to O
       (yield* call(channel.handle, path, { bearer: "other", headers, body })).status,
       404,
     );
+    assert.strictEqual((yield* call(channel.handle, path, { bearer, body })).status, 404);
+    const discover = yield* call(channel.handle, path, {
+      bearer: "other",
+      body: rpc("server/discover"),
+    });
+    assert.strictEqual(discover.status, 200);
+    assert.isNull(discover.headers.get("mcp-session-id"));
+    assert.strictEqual((yield* call(channel.handle, path, { bearer: "other", body })).status, 200);
+    assert.strictEqual(
+      (yield* call(channel.handle, path, { bearer: "other", body, headers })).status,
+      404,
+    );
     const response = yield* call(channel.handle, path, { bearer, headers, body });
     assert.include(yield* Effect.promise(() => response.text()), "tools/list");
     const first = yield* call(channel.handle, "/mcp/up/docs", { bearer });
@@ -1258,6 +1270,15 @@ it.live("isolates stdio sessions and never upgrades an anonymous host grant to O
     yield* signIn({ name: "docs", transport: http }).pipe(Effect.provide(services));
     const second = yield* call(channel.handle, "/mcp/up/docs", { bearer });
     assert.strictEqual(second.status, 200);
+    assert.isUndefined(upstream.hits.at(-1)?.headers.authorization);
+    const saved = yield* Effect.promise(() => host.list(grants));
+    assert.deepStrictEqual(saved, grants);
+    assert.notDeepEqual(yield* Effect.promise(() => host.list()), grants);
+    const reopened = yield* Effect.acquireRelease(
+      Effect.promise(() => host.open(saved)),
+      (c) => Effect.promise(c.dispose),
+    );
+    assert.strictEqual((yield* call(reopened.handle, "/mcp/up/docs", { bearer })).status, 200);
     assert.isUndefined(upstream.hits.at(-1)?.headers.authorization);
     // A later reply on the same ordered pipe confirms the stalled call reached the child.
     const pending = yield* Effect.promise(async () => {
@@ -1281,8 +1302,9 @@ it.live("isolates stdio sessions and never upgrades an anonymous host grant to O
     yield* settings.updateSettings({
       mcpServers: { local: { enabled: true, transport: { ...stdio, args: ["-v"] } } },
     });
-    assert.strictEqual((yield* call(channel.handle, path, { bearer, headers, body })).status, 404);
+    // Invalidation must settle the call without another request or a reconnect poll.
     assert.strictEqual((yield* Effect.promise(() => pending.stalled)).status, 502);
+    assert.strictEqual((yield* call(channel.handle, path, { bearer, headers, body })).status, 404);
     assert.isFalse(
       yield* Effect.promise(() =>
         host.open(grants).then(

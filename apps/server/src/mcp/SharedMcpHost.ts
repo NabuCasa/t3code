@@ -15,6 +15,7 @@ import {
 import * as Context from "effect/Context";
 import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
 import * as Layer from "effect/Layer";
 import { FetchHttpClient, HttpRouter } from "effect/http";
 import * as ServerSettings from "../serverSettings.ts";
@@ -40,6 +41,10 @@ export class HostOrchestration extends Context.Service<
 // registered as T3 credentials and cannot authenticate to any public route.
 const stdioDestination = (t: McpStdioTransport) =>
   "stdio\0" + JSON.stringify([t.command, t.args, t.env.map((v) => [v.name, v.value])]);
+const destinationPin = (name: string, destination: string) =>
+  NodeCrypto.createHash("sha256")
+    .update(name + "\0" + destination)
+    .digest("hex");
 const guestEnabled = NodeProcess.env.T3CODE_MCP_GUEST === "1";
 // Node HTTP/2 callbacks execute outside the startup fiber.
 const runChannel = Effect.runPromise;
@@ -50,6 +55,24 @@ export const makeSharedHost = Effect.gen(function* () {
   const gateway = yield* McpGateway.McpGateway;
   const settings = yield* ServerSettings.ServerSettingsService;
   const oauth = yield* McpClientOAuth.McpClientOAuth;
+  const bridges = new Set<ReturnType<typeof sharedStdio>>();
+  const changes = yield* settings.subscribeChanges;
+  yield* changes.pipe(
+    Stream.runForEach((config) =>
+      Effect.sync(() => {
+        if (!bridges.size) return;
+        const pins = new Map<string, string>();
+        if (config.mcpGatewayEnabled) {
+          for (const { name, transport } of resolveAgentTools(config, null).servers) {
+            if (transport.type === "stdio")
+              pins.set(name, destinationPin(name, stdioDestination(transport)));
+          }
+        }
+        for (const bridge of bridges) bridge.invalidate(pins);
+      }),
+    ),
+    Effect.forkScoped,
+  );
   const eligible = Effect.fnUntraced(function* (grants?: Shared.Grant[], target?: string) {
     const config = yield* settings.getSettings;
     if (!config.mcpGatewayEnabled) return [];
@@ -65,10 +88,7 @@ export const makeSharedHost = Effect.gen(function* () {
         continue;
       const transport = server.transport;
       // Keep existing OAuth pins. Anonymous approvals can never acquire a bearer on sign-in.
-      const pin = (destination: string) =>
-        NodeCrypto.createHash("sha256")
-          .update(server.name + "\0" + destination)
-          .digest("hex");
+      const pin = (destination: string) => destinationPin(server.name, destination);
       const requested = grants?.find((g) => g.name === server.name);
       if (grants && !requested) continue;
       let anonymous = false;
@@ -79,7 +99,9 @@ export const makeSharedHost = Effect.gen(function* () {
         const signed = pin(transport.url);
         // On requests the gateway rechecks the signed route on both sides of the body read.
         const signedIn =
-          target === undefined ? yield* oauth.holdsToken(server) : requested?.pin === signed;
+          requested && requested.pin !== signed
+            ? false
+            : target !== undefined || (yield* oauth.holdsToken(server));
         if (!signedIn && !McpGateway.anonymousDestination(server)) continue;
         anonymous = !signedIn;
         fingerprint = signedIn ? signed : pin("anonymous\0" + transport.url);
@@ -95,9 +117,9 @@ export const makeSharedHost = Effect.gen(function* () {
     identity: orchestration
       ? NodeCrypto.createHash("sha256").update(orchestration.pin).digest("hex")
       : undefined,
-    list: async () => [
+    list: async (saved?: Shared.Grant[]) => [
       ...(orchestration ? [{ name: "t3-code", pin: orchestration.pin }] : []),
-      ...(await runChannel(eligible())).map((s) => s.grant),
+      ...(await runChannel(eligible(saved))).map((s) => s.grant),
     ],
     open: async (grants: Shared.Grant[]) => {
       const control =
@@ -186,11 +208,12 @@ export const makeSharedHost = Effect.gen(function* () {
           ),
         );
       };
-      const stdio = sharedStdio(async (name) => {
+      const stdio = sharedStdio(grants, async (name) => {
         const current = await runChannel(eligible(grants, name));
         const transport = current[0]?.server.transport;
         return transport?.type === "stdio" ? transport : undefined;
       });
+      if (selected.some((s) => s.server.transport.type === "stdio")) bridges.add(stdio);
       const web = HttpRouter.toWebHandler(
         HttpRouter.add(
           "*",
@@ -218,6 +241,7 @@ export const makeSharedHost = Effect.gen(function* () {
         },
         dispose: async () => {
           closed = true;
+          bridges.delete(stdio);
           stdio.dispose();
           await Promise.allSettled([...sessions.values()].map(forget));
           await Promise.all([web.dispose(), router?.dispose()]);

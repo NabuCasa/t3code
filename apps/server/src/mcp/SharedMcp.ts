@@ -21,7 +21,7 @@ export interface Channel {
 }
 export interface Host {
   identity: string | undefined;
-  list: () => Promise<Grant[]>;
+  list: (saved?: Grant[]) => Promise<Grant[]>;
   open: (grants: Grant[]) => Promise<Channel>;
 }
 
@@ -206,7 +206,7 @@ async function acceptHost(
   }
   const message = JSON.parse(data);
   if (message.list === true) {
-    socket.end(JSON.stringify(await host.list()) + "\n");
+    socket.end(JSON.stringify(await host.list(message.saved)) + "\n");
     return;
   }
   // Desktop waits on a separate control socket because the first one now carries raw HTTP/2.

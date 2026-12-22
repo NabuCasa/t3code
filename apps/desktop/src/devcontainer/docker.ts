@@ -284,7 +284,7 @@ async function reconnectMcp(f: Forward) {
   const controller = new AbortController();
   pendingShares.set(id, controller);
   try {
-    const approved = eligibleGrants(f.grants, await Runtime.available(f.stateDir));
+    const approved = eligibleGrants(f.grants, await Runtime.available(f.stateDir, f.grants));
     controller.signal.throwIfAborted();
     if (sameGrants(approved, Runtime.active(id))) return;
     Runtime.revoke(id);

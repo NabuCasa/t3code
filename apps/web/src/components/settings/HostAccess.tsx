@@ -199,11 +199,19 @@ export function HostAccess({ runtimeId }: { runtimeId: string }) {
             change={share}
           />
           {runtime.shared
-            ?.filter((g) => !runtime.activeMcp?.some((a) => a.pin === g.pin))
+            ?.filter(
+              (g) =>
+                !runtime.activeMcp?.some((a) => a.pin === g.pin) ||
+                !choices?.some((choice) => choice.pin === g.pin),
+            )
             .map((grant) => (
               <div key={grant.pin} className="flex items-center gap-2 text-muted-foreground">
                 <span>host-{grant.name}</span>
-                <T>Saved · Not connected</T>
+                {runtime.activeMcp?.some((a) => a.pin === grant.pin) ? (
+                  <T>Connected</T>
+                ) : (
+                  <T>Saved · Not connected</T>
+                )}
                 {!choices?.some((g) => g.pin === grant.pin) ? (
                   <Button
                     size="sm"

@@ -273,7 +273,7 @@ describe("AddEnvironmentDialog", () => {
   it("shares only a selected host server and allows revoking it without reattaching", async () => {
     const grant = { name: "logs", pin: "pinned" };
     const control = { name: "t3-code", pin: "orchestration-v1:desktop" };
-    let shared: readonly (typeof grant)[] = [];
+    let shared: readonly (typeof grant)[] = [{ name: "logs", pin: "anonymous" }];
     const update = vi.fn(async (_id: string, next: readonly (typeof grant)[]) => {
       shared = next;
       return true;
@@ -289,6 +289,7 @@ describe("AddEnvironmentDialog", () => {
           folder: "sbx · test",
           running: true,
           shared,
+          activeMcp: shared,
         },
       ],
       attachDevcontainer: attach,
@@ -298,6 +299,10 @@ describe("AddEnvironmentDialog", () => {
     await using _screen = await render(<HostAccess runtimeId="box" />);
     const option = page.getByRole("checkbox", { name: "host-logs" });
     await expect.element(option).not.toBeChecked();
+    // Signing in changes the offered pin. The existing anonymous pipe stays revocable.
+    await userEvent.click(page.getByRole("button", { name: "Remove", exact: true }));
+    expect(update).toHaveBeenLastCalledWith("box", []);
+    await expect.element(option).toBeEnabled();
     (option.element() as HTMLElement).focus();
     await userEvent.keyboard(" ");
     await expect.element(option).toBeChecked();
