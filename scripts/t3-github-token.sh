@@ -18,7 +18,7 @@ if [[ $action == clear ]]; then
   exec secret-tool clear "${attributes[@]}"
 fi
 echo "Choose only the repositories needed for $owner and check the permissions before generating."
-echo "https://github.com/settings/personal-access-tokens/new?name=T3-$owner&target_name=$owner&contents=write&pull_requests=write&actions=write"
+echo "https://github.com/settings/personal-access-tokens/new?name=T3-$owner&target_name=$owner&contents=write&issues=write&pull_requests=write&actions=write"
 unset token
 IFS= read -rs -p "Fine-grained token for $owner (hidden): " token </dev/tty
 echo >&2
