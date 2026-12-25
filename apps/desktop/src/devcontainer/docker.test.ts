@@ -521,6 +521,10 @@ it.skipIf(NodeProcess.platform !== "linux")(
       await expect(run("gh auth token --user personal")).rejects.toThrow();
       await expect(run("gh api --hostname acme.ghe.com user")).rejects.toThrow();
       expect(await run("git remote get-url origin")).toBe("https://github.com/Example/demo.git");
+      // A root guest user sees a bind-mounted checkout as owned by someone else.
+      expect(
+        await run("GIT_TEST_ASSUME_DIFFERENT_OWNER=1 git config --local remote.origin.url"),
+      ).toBe("git@github.com:Example/demo.git");
       expect(
         await run("printf 'protocol=https\\nhost=github.com\\n\\n' | git credential fill"),
       ).toContain("password=github_pat_fixture");
