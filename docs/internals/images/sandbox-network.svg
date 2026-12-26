@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="460" viewBox="0 0 960 460" role="img" aria-labelledby="title desc">
+<title id="title">04   /   Target application network</title>
+<desc id="desc">Private ranges share one LAN address. Test can query one metrics endpoint in Studio. Other cross-sandbox routes are closed.</desc>
+<rect x="0" y="0" width="960" height="460" rx="16" fill="#f4f7fb" stroke="none"/>
+<g font-family="DejaVu Sans, sans-serif" font-size="16">
+<text x="28" y="38" fill="#172941" font-size="21" font-weight="700">04   /   Target application network</text>
+<rect x="259" y="66" width="442" height="70" rx="10" fill="#ffffff" stroke="#cdd9e7"/>
+<rect x="260" y="76" width="4" height="50" rx="2" fill="#172941" stroke="none"/>
+<text x="275" y="94" fill="#172941" font-size="17" font-weight="700">Shared internet gateway</text>
+<text x="275" y="118" fill="#485f77" font-size="14" font-weight="400">One LAN address · outbound NAT</text>
+<path d="M480 136 V154 H245 V188 M480 154 H715 V188 M400 148 L412 154 L400 160 M560 148 L548 154 L560 160 M474 143 L480 137 L486 143" stroke="#8096ae" stroke-width="2" stroke-dasharray="none" fill="none"/>
+<rect x="28" y="190" width="434" height="160" rx="10" fill="#ffffff" stroke="#cdd9e7"/>
+<text x="48" y="222" fill="#1853ae" font-size="18" font-weight="700">Studio</text>
+<text x="304" y="222" fill="#485f77" font-size="15" font-weight="400">10.42.1.0/24</text>
+<text x="48" y="257" fill="#172941" font-size="16" font-weight="400">.10    Metrics</text>
+<text x="48" y="289" fill="#172941" font-size="16" font-weight="400">.20    Indexer</text>
+<text x="48" y="321" fill="#172941" font-size="16" font-weight="400">.21    Worker</text>
+<text x="260" y="317" fill="#086958" font-size="15" font-weight="700">Internal traffic open</text>
+<rect x="498" y="190" width="434" height="160" rx="10" fill="#ffffff" stroke="#cdd9e7"/>
+<text x="518" y="222" fill="#1853ae" font-size="18" font-weight="700">Test</text>
+<text x="774" y="222" fill="#485f77" font-size="15" font-weight="400">10.42.2.0/24</text>
+<text x="518" y="257" fill="#172941" font-size="16" font-weight="400">.10    Test runner</text>
+<text x="518" y="289" fill="#172941" font-size="16" font-weight="400">.20    Client</text>
+<text x="518" y="321" fill="#172941" font-size="16" font-weight="400">.21    Fixture</text>
+<text x="730" y="317" fill="#086958" font-size="15" font-weight="700">Internal traffic open</text>
+<path d="M715 350 V374 H245 V351 M239 361 L245 351 L251 361" stroke="#9c4917" stroke-width="2" stroke-dasharray="6 3" fill="none"/>
+<text x="186" y="407" fill="#9c4917" font-size="17" font-weight="700">Example exception  ·  Test → Studio metrics only, TCP 9090</text>
+<text x="237" y="435" fill="#485f77" font-size="16" font-weight="400">Other cross-sandbox connections stay blocked.</text>
+</g>
+</svg>

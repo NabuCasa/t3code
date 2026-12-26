@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="432" viewBox="0 0 960 432" role="img" aria-labelledby="title desc">
+<title id="title">02   /   Environment ownership</title>
+<desc id="desc">Studio and Test are separate sandboxes. Lab is a remote host. Only Indexer and Worker need child servers.</desc>
+<rect x="0" y="0" width="960" height="432" rx="16" fill="#f4f7fb" stroke="none"/>
+<g font-family="DejaVu Sans, sans-serif" font-size="16">
+<text x="28" y="38" fill="#172941" font-size="21" font-weight="700">02   /   Environment ownership</text>
+<path d="M480 141 V165 H173 V191 M480 165 V191 M480 165 H787 V191 M173 261 V299 H787 V330 M173 299 V330 M480 299 V330" stroke="#8096ae" stroke-width="2" stroke-dasharray="none" fill="none"/>
+<rect x="342" y="71" width="276" height="70" rx="10" fill="#ffffff" stroke="#cdd9e7"/>
+<rect x="343" y="81" width="4" height="50" rx="2" fill="#172941" stroke="none"/>
+<text x="358" y="99" fill="#172941" font-size="17" font-weight="700">Desktop</text>
+<text x="358" y="123" fill="#485f77" font-size="14" font-weight="400">Owner controls and routes</text>
+<rect x="35" y="191" width="276" height="70" rx="10" fill="#ffffff" stroke="#cdd9e7"/>
+<rect x="36" y="201" width="4" height="50" rx="2" fill="#1853ae" stroke="none"/>
+<text x="51" y="219" fill="#1853ae" font-size="17" font-weight="700">Studio</text>
+<text x="51" y="243" fill="#485f77" font-size="14" font-weight="400">Sandbox · T3 server</text>
+<rect x="342" y="191" width="276" height="70" rx="10" fill="#ffffff" stroke="#cdd9e7"/>
+<rect x="343" y="201" width="4" height="50" rx="2" fill="#1853ae" stroke="none"/>
+<text x="358" y="219" fill="#1853ae" font-size="17" font-weight="700">Test</text>
+<text x="358" y="243" fill="#485f77" font-size="14" font-weight="400">Sandbox · T3 server</text>
+<rect x="649" y="191" width="276" height="70" rx="10" fill="#ffffff" stroke="#cdd9e7"/>
+<rect x="650" y="201" width="4" height="50" rx="2" fill="#172941" stroke="none"/>
+<text x="665" y="219" fill="#172941" font-size="17" font-weight="700">Lab</text>
+<text x="665" y="243" fill="#485f77" font-size="14" font-weight="400">Remote host · T3 server</text>
+<rect x="35" y="330" width="276" height="70" rx="10" fill="#ffffff" stroke="#cdd9e7"/>
+<rect x="36" y="340" width="4" height="50" rx="2" fill="#086958" stroke="none"/>
+<text x="51" y="358" fill="#086958" font-size="17" font-weight="700">Indexer</text>
+<text x="51" y="382" fill="#485f77" font-size="14" font-weight="400">Devcontainer · T3 server</text>
+<rect x="342" y="330" width="276" height="70" rx="10" fill="#ffffff" stroke="#cdd9e7"/>
+<rect x="343" y="340" width="4" height="50" rx="2" fill="#086958" stroke="none"/>
+<text x="358" y="358" fill="#086958" font-size="17" font-weight="700">Worker</text>
+<text x="358" y="382" fill="#485f77" font-size="14" font-weight="400">Devcontainer · T3 server</text>
+<rect x="649" y="330" width="276" height="70" rx="10" fill="#ffffff" stroke="#cdd9e7"/>
+<rect x="650" y="340" width="4" height="50" rx="2" fill="#9c4917" stroke="none"/>
+<text x="665" y="358" fill="#9c4917" font-size="17" font-weight="700">Runbooks</text>
+<text x="665" y="382" fill="#485f77" font-size="14" font-weight="400">Folder · uses Studio server</text>
+<text x="320" y="287" fill="#1853ae" font-size="17" font-weight="700">Projects managed by Studio</text>
+</g>
+</svg>

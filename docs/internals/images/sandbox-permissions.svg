@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="348" viewBox="0 0 960 348" role="img" aria-labelledby="title desc">
+<title id="title">03   /   Effective agent permissions</title>
+<desc id="desc">The parent limits both children. Worker opted out of Lab. Neither child can gain deployment access.</desc>
+<rect x="0" y="0" width="960" height="348" rx="16" fill="#f4f7fb" stroke="none"/>
+<g font-family="DejaVu Sans, sans-serif" font-size="16">
+<text x="28" y="38" fill="#172941" font-size="21" font-weight="700">03   /   Effective agent permissions</text>
+<rect x="28" y="66" width="904" height="219" rx="10" fill="#ffffff" stroke="#cdd9e7"/>
+<text x="48" y="97" fill="#172941" font-size="16" font-weight="700">Resource</text>
+<text x="290" y="97" fill="#172941" font-size="16" font-weight="700">Studio  /  ceiling</text>
+<text x="521" y="97" fill="#172941" font-size="16" font-weight="700">Indexer</text>
+<text x="732" y="97" fill="#172941" font-size="16" font-weight="700">Worker</text>
+<path d="M29 114 H931" stroke="#dbe5ef" stroke-width="2" stroke-dasharray="none" fill="none"/>
+<text x="48" y="144" fill="#172941" font-size="16" font-weight="400">Metrics MCP</text>
+<rect x="284" y="122" width="158" height="31" rx="7" fill="#e0f6ef" stroke="none"/>
+<text x="294" y="144" fill="#086958" font-size="15" font-weight="700">Allow</text>
+<rect x="515" y="122" width="158" height="31" rx="7" fill="#e0f6ef" stroke="none"/>
+<text x="525" y="144" fill="#086958" font-size="15" font-weight="700">Allow</text>
+<rect x="726" y="122" width="158" height="31" rx="7" fill="#edf1f7" stroke="none"/>
+<text x="736" y="144" fill="#485f77" font-size="15" font-weight="700">Off</text>
+<path d="M29 168 H931" stroke="#dbe5ef" stroke-width="2" stroke-dasharray="none" fill="none"/>
+<text x="48" y="198" fill="#172941" font-size="16" font-weight="400">Lab threads</text>
+<rect x="284" y="176" width="158" height="31" rx="7" fill="#e0f6ef" stroke="none"/>
+<text x="294" y="198" fill="#086958" font-size="15" font-weight="700">Supervised</text>
+<rect x="515" y="176" width="158" height="31" rx="7" fill="#e0f6ef" stroke="none"/>
+<text x="525" y="198" fill="#086958" font-size="15" font-weight="700">Supervised</text>
+<rect x="726" y="176" width="158" height="31" rx="7" fill="#edf1f7" stroke="none"/>
+<text x="736" y="198" fill="#485f77" font-size="15" font-weight="700">Off</text>
+<path d="M29 222 H931" stroke="#dbe5ef" stroke-width="2" stroke-dasharray="none" fill="none"/>
+<text x="48" y="252" fill="#172941" font-size="16" font-weight="400">Deploy key</text>
+<rect x="284" y="230" width="158" height="31" rx="7" fill="#ffeddd" stroke="none"/>
+<text x="294" y="252" fill="#9c4917" font-size="15" font-weight="700">Denied</text>
+<rect x="515" y="230" width="158" height="31" rx="7" fill="#ffeddd" stroke="none"/>
+<text x="525" y="252" fill="#9c4917" font-size="15" font-weight="700">Inherited deny</text>
+<rect x="726" y="230" width="158" height="31" rx="7" fill="#ffeddd" stroke="none"/>
+<text x="736" y="252" fill="#9c4917" font-size="15" font-weight="700">Inherited deny</text>
+<text x="30" y="322" fill="#485f77" font-size="16" font-weight="400">Off is a local choice. An inherited denial can only be relaxed at the limiting ancestor.</text>
+</g>
+</svg>
