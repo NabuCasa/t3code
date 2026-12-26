@@ -15,10 +15,12 @@ if [ -n "$(printenv T3CODE_GITHUB_OWNER || true)" ]; then
   unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_HOST SSH_AUTH_SOCK GIT_ASKPASS SSH_ASKPASS GIT_CONFIG_PARAMETERS
   export GH_CONFIG_DIR="$bin/../gh-restricted" GH_PROMPT_DISABLED=1
   export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND=false
-  export GIT_CONFIG_COUNT=4 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=''
+  export GIT_CONFIG_COUNT=5 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=''
   export GIT_CONFIG_KEY_1=credential.https://github.com.helper GIT_CONFIG_VALUE_1="$bin/git-credential-t3"
   export GIT_CONFIG_KEY_2=url.https://github.com/.insteadOf GIT_CONFIG_VALUE_2=git@github.com:
   export GIT_CONFIG_KEY_3=url.https://github.com/.insteadOf GIT_CONFIG_VALUE_3=ssh://git@github.com/
+  # The guest user may not own the bind mount, and global config is off. Trust only this checkout.
+  export GIT_CONFIG_KEY_4=safe.directory GIT_CONFIG_VALUE_4="$(pwd -P)"
   cat > "$bin/git-credential-t3.next.$$" <<'HELPER'
 #!/bin/sh
 set -eu
