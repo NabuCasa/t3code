@@ -1,4 +1,10 @@
 {
+  "aa05c4334f2eb9d7": "Signer les commits et tags Git avec l’identité du bureau",
+  "ae7f2c001d05b0c3": [
+    "Autoriser tout processus de ce devcontainer à signer des commits et tags Git en tant que ",
+    ["identity"],
+    " ?"
+  ],
   "331feecbfd1a6ac7": "Environnement ajouté sans accès pour les agents",
   "dd42e3ce85f61d44": "Autoriser les agents du bureau et les conteneurs de confiance à travailler ici avec approbation",
   "1c1ddbbd4567f2ab": "Désactivé",

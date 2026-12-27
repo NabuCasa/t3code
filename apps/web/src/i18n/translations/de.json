@@ -1,4 +1,10 @@
 {
+  "aa05c4334f2eb9d7": "Git-Commits und Tags mit Desktop-Identität signieren",
+  "ae7f2c001d05b0c3": [
+    "Allen Prozessen in diesem Devcontainer erlauben, Git-Commits und Tags mit folgender Identität zu signieren – ",
+    ["identity"],
+    "?"
+  ],
   "331feecbfd1a6ac7": "Umgebung ohne Agentenzugriff hinzugefügt",
   "dd42e3ce85f61d44": "Desktop-Agenten und vertrauenswürdigen Containern erlauben, hier mit Genehmigung zu arbeiten",
   "1c1ddbbd4567f2ab": "Deaktiviert",

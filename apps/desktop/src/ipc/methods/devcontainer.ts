@@ -1,3 +1,4 @@
+import { signingIdentity } from "../../devcontainer/signing.ts";
 import {
   serializeCatalog,
   DesktopConnectionCatalogStore,
@@ -120,6 +121,8 @@ export const listHostRoutes = DesktopIpc.makeIpcMethod({
       id: Schema.String,
       host: Schema.String,
       github: Schema.optionalKey(DesktopGithubAccessSchema),
+      signing: Schema.optionalKey(Schema.String),
+      signingActive: Schema.optionalKey(Schema.Boolean),
     }),
   ),
   handler: () => Effect.sync(Docker.hostRoutes),
@@ -129,4 +132,18 @@ export const setHostGithub = DesktopIpc.makeIpcMethod({
   payload: Schema.Struct({ id: Schema.String, enabled: DesktopGithubAccessSchema }),
   result: Schema.Boolean,
   handler: ({ id, enabled }) => saveAccess(() => Docker.prepareHostGithub(id, enabled)),
+});
+
+export const getHostSigningIdentity = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.GET_HOST_SIGNING_IDENTITY,
+  payload: Schema.Void,
+  result: Schema.String,
+  handler: () =>
+    Effect.tryPromise({ try: async () => (await signingIdentity()).pin, catch: failure }),
+});
+export const setHostSigning = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.SET_HOST_SIGNING,
+  payload: Schema.Struct({ id: Schema.String, pin: Schema.String }),
+  result: Schema.Boolean,
+  handler: ({ id, pin }) => saveAccess(() => Docker.prepareHostSigning(id, pin)),
 });

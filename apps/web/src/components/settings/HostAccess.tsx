@@ -1,3 +1,4 @@
+import { requestConfirmDialog } from "~/confirmDialog";
 import type { DesktopDevcontainer, DesktopGrant, DesktopGithubAccess } from "@t3tools/contracts";
 import { runtimeModeConfig, runtimeModeOptions } from "../chat/runtimeModeConfig";
 import { T, useGT, useMessages } from "gt-react";
@@ -141,6 +142,7 @@ export function McpChoices({
 export function HostAccess({ runtimeId }: { runtimeId: string }) {
   const gt = useGT();
   const [runtime, setRuntime] = useState<DesktopDevcontainer | null>(null);
+  const [signing, setSigning] = useState<{ pin: string; active: boolean } | null>(null);
   const [savedGithub, setSavedGithub] = useState<DesktopGithubAccess>(false);
   const [choices, setChoices] = useState<readonly DesktopGrant[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -157,7 +159,9 @@ export function HostAccess({ runtimeId }: { runtimeId: string }) {
     ])
       .then(([rows, grants, routes]) => {
         if (!current) return;
-        setSavedGithub(routes?.find((route) => route.id === runtimeId)?.github ?? false);
+        const saved = routes?.find((route) => route.id === runtimeId);
+        setSavedGithub(saved?.github ?? false);
+        setSigning(saved?.signing ? { pin: saved.signing, active: !!saved.signingActive } : null);
         setRuntime(rows?.find((row) => row.id === runtimeId) ?? null);
         setChoices(grants ?? null);
       })
@@ -255,6 +259,37 @@ export function HostAccess({ runtimeId }: { runtimeId: string }) {
         >
           {runtime ? <T>Revoke host MCP</T> : <T>Revoke host MCP and orchestration</T>}
         </Button>
+      ) : null}
+      {(runtime ? !runtime.sandbox : signing) && window.desktopBridge?.setHostSigning ? (
+        <div className="space-y-1">
+          <label className="flex items-center gap-2">
+            <Checkbox
+              checked={!!signing}
+              disabled={busy || (!signing && !runtime?.running)}
+              onCheckedChange={(enabled) =>
+                void update(async () => {
+                  const bridge = window.desktopBridge;
+                  if (!bridge?.setHostSigning || !bridge.getHostSigningIdentity) return false;
+                  if (!enabled) return bridge.setHostSigning(runtimeId, "");
+                  const identity = await bridge.getHostSigningIdentity();
+                  if (
+                    !(await requestConfirmDialog(
+                      gt`Allow any process in this devcontainer to sign Git commits and tags as ${{ identity }}?`,
+                    ))
+                  )
+                    return true;
+                  return bridge.setHostSigning(runtimeId, identity);
+                })
+              }
+            />
+            <T>Sign Git commits and tags with desktop identity</T>
+          </label>
+          {signing ? (
+            <p className="break-all text-muted-foreground">
+              {signing.pin} · {signing.active ? gt`Connected` : <T>Saved · Not connected</T>}
+            </p>
+          ) : null}
+        </div>
       ) : null}
       {(runtime ? !runtime.sandbox : savedGithub) && window.desktopBridge?.setHostGithub ? (
         <div className="space-y-1">

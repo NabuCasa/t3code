@@ -215,6 +215,8 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   ...(clientPlatform === "linux"
     ? {
         listHostRoutes: () => ipcRenderer.invoke(IpcChannels.LIST_HOST_ROUTES),
+        getHostSigningIdentity: () => ipcRenderer.invoke(IpcChannels.GET_HOST_SIGNING_IDENTITY),
+        setHostSigning: (id, pin) => ipcRenderer.invoke(IpcChannels.SET_HOST_SIGNING, { id, pin }),
         setHostGithub: (id, enabled) =>
           ipcRenderer.invoke(IpcChannels.SET_HOST_GITHUB, { id, enabled }),
         listHostMcp: () => ipcRenderer.invoke(IpcChannels.LIST_HOST_MCP),

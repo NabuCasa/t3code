@@ -1,6 +1,8 @@
 import {
   listHostRoutes,
   setHostGithub,
+  getHostSigningIdentity,
+  setHostSigning,
   listHostMcp,
   shareHostMcp,
   attachDevcontainer,
@@ -163,6 +165,8 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(openDevcontainerFolder);
   yield* ipc.handle(listHostRoutes);
   yield* ipc.handle(setHostGithub);
+  yield* ipc.handle(getHostSigningIdentity);
+  yield* ipc.handle(setHostSigning);
   yield* ipc.handle(listHostMcp);
   yield* ipc.handle(shareHostMcp);
   yield* ipc.handle(attachDevcontainer);

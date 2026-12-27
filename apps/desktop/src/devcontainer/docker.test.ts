@@ -16,6 +16,7 @@ import {
   finishRouteSave,
   hostRoutes,
   prepareHostMcp,
+  prepareHostSigning,
   restoreRoutes,
   closeAll,
   prepareHostGithub,
@@ -579,3 +580,34 @@ it.skipIf(NodeProcess.platform !== "linux")(
     }
   },
 );
+
+it("retains a signing pin across catalog updates and revokes it when offline", async () => {
+  const listener = NodeNet.createServer();
+  await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
+  const address = listener.address();
+  if (!address || typeof address === "string") throw new Error("Expected TCP listener");
+  const { port } = address;
+  const id = "f".repeat(64);
+  const host = "http://127.0.0.1:" + port;
+  const raw = JSON.stringify({
+    profiles: [{ httpBaseUrl: host }],
+    devcontainers: [{ id, port, remotePort: 3773, signing: "pin", github: "example" }],
+  });
+  try {
+    await restoreRoutes(raw, "0.1.17", "");
+    expect(hostRoutes()).toEqual([
+      { id, host, signing: "pin", signingActive: false, github: "example" },
+    ]);
+    expect(JSON.parse(withRoutes(raw)).devcontainers[0].signing).toBe("pin");
+    const pending = prepareHostSigning(id, "");
+    const change = await pending.validate();
+    const saved = change.catalog(raw);
+    change.commit();
+    closeAll();
+    await restoreRoutes(saved, "0.1.17", "");
+    expect(hostRoutes()).toEqual([{ id, host, github: "example" }]);
+  } finally {
+    listener.close();
+    closeAll();
+  }
+});
