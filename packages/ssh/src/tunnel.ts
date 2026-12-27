@@ -193,6 +193,8 @@ interface SshAuthAttemptInput<T> extends SshAuthOperationInput<T> {
 }
 
 export interface SshEnvironmentManagerShape {
+  /** Live forwards retained by desktop, excluding uncommitted onboarding attempts. */
+  readonly activeForwards: () => ReadonlyArray<Pick<SshTunnelEntry, "target" | "localPort">>;
   readonly ensureEnvironment: (
     target: DesktopSshEnvironmentTarget,
     options?: DesktopSshEnvironmentEnsureOptions,
@@ -2648,6 +2650,8 @@ const makeSshEnvironmentManager = Effect.fn("ssh/tunnel.SshEnvironmentManager.ma
   });
 
   return SshEnvironmentManager.of({
+    activeForwards: () =>
+      [...tunnels.values()].filter((entry) => pendingClaims.get(entry)?.retained !== false),
     ensureEnvironment,
     finishTunnelClaim,
     disconnectEnvironment,

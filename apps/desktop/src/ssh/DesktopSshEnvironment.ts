@@ -1,3 +1,6 @@
+import * as Config from "effect/Config";
+import { fetchRemoteEnvironmentDescriptor } from "@t3tools/client-runtime/environment";
+import { createDesktopGateway, validGateway } from "./DesktopGateway.ts";
 import type {
   DesktopDiscoveredSshHost,
   DesktopSshEnvironmentBootstrap,
@@ -190,6 +193,61 @@ export const make = Effect.gen(function* () {
   yield* powerMonitor.onSimpleEvent("resume", () => {
     runSync(manager.markTunnelsUnverified);
   });
+
+  const gatewayFile = yield* Config.String("T3_DESKTOP_GATEWAY_CONFIG").pipe(
+    Effect.orElseSucceed(() => ""),
+  );
+  if (gatewayFile) {
+    const fs = yield* FileSystem.FileSystem;
+    const run = Effect.runPromiseWith(runtimeContext);
+    const config = yield* fs.readFileString(gatewayFile).pipe(
+      Effect.flatMap(
+        Schema.decodeUnknownEffect(
+          Schema.fromJsonString(
+            Schema.Struct({
+              host: Schema.String,
+              phone: Schema.String,
+              secret: Schema.String,
+            }),
+          ),
+        ),
+      ),
+      Effect.option,
+    );
+    if (
+      Option.isSome(config) &&
+      validGateway(config.value.host, config.value.phone, config.value.secret)
+    ) {
+      const gateway = createDesktopGateway({
+        ...config.value,
+        active: manager.activeForwards,
+        identify: async (entry) =>
+          (
+            await run(
+              fetchRemoteEnvironmentDescriptor({
+                httpBaseUrl: "http://127.0.0.1:" + entry.localPort + "/",
+                hedge: false,
+              }),
+            )
+          ).environmentId,
+        pair: async (entry) => {
+          const result = await run(
+            manager
+              .ensureEnvironment(entry.target, { issuePairingToken: true })
+              .pipe(Effect.provideService(SshAuth.SshPasswordPrompt, passwordPrompt)),
+          );
+          return result.pairingToken;
+        },
+      });
+      gateway.server.on("error", () =>
+        runSync(Effect.logError("Could not start the T3 desktop gateway.")),
+      );
+      gateway.server.listen(47338, config.value.host);
+      yield* Effect.addFinalizer(() => Effect.sync(gateway.close));
+    } else {
+      yield* Effect.logWarning("Invalid T3 desktop gateway configuration.");
+    }
+  }
 
   return DesktopSshEnvironment.of({
     discoverHosts: Effect.fn("desktop.ssh.discoverHosts")(function* (input) {

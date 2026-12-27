@@ -216,6 +216,12 @@ export function layerWithOptions(options: ConnectionLayerOptions) {
       const platformSource = yield* PlatformConnectionSource.PlatformConnectionSource;
       yield* watchDiscoveredCompatibility().pipe(Effect.forkScoped);
       yield* registry.start;
+      yield* SubscriptionRef.changes(registry.networkStatus).pipe(
+        Stream.runForEach((status) =>
+          status === "offline" ? Effect.void : ConnectionOnboarding.refreshDesktopGateways,
+        ),
+        Effect.forkScoped,
+      );
       yield* wakeBackedOffDiscoveredEnvironments().pipe(Effect.forkScoped);
       // Platform environments are applied first, or this machine's own environment, which the
       // account also lists, would be saved as a T3 Connect one. An empty scan is a local backend

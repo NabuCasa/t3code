@@ -1,3 +1,11 @@
+import {
+  gatewayCode,
+  gatewayTarget,
+  gatewayError,
+  listGateway,
+  pairGateway,
+} from "./desktopGateway.ts";
+import { desktopGatewayPrefix } from "../environment/endpoint.ts";
 import { msg } from "gt-i18n";
 import { detailFromError, translatableDetail } from "../errors/translatable.ts";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -147,8 +155,17 @@ function differentMachineError(label: string) {
 
 const preparePairingRegistration = Effect.fn(
   "clientRuntime.connection.onboarding.preparePairingRegistration",
-)(function* (input: PairingConnectionInput) {
-  const target = yield* resolvePairingTarget(input);
+)(function* (
+  input: PairingConnectionInput,
+  gateway?: { base: string; code: string; id: EnvironmentId },
+) {
+  const target = gateway
+    ? gatewayTarget(
+        gateway.base,
+        gateway.id,
+        yield* pairGateway(gateway.base, gateway.code, gateway.id),
+      )
+    : yield* resolvePairingTarget(input);
   const presentation = yield* ClientCapabilities.ClientPresentation;
   const descriptor = yield* fetchRemoteEnvironmentDescriptor({
     httpBaseUrl: target.httpBaseUrl,
@@ -189,7 +206,7 @@ const preparePairingRegistration = Effect.fn(
   // before the one-time code is sent, so a device that cannot sign keeps the code for bearer.
   const signer = yield* Effect.serviceOption(ManagedRelay.ManagedRelayDpopSigner);
   const dpopProof =
-    descriptor.capabilities.accessTokenRenewal === true && Option.isSome(signer)
+    !gateway && descriptor.capabilities.accessTokenRenewal === true && Option.isSome(signer)
       ? yield* signer.value
           .createProof({
             method: "POST",
@@ -229,13 +246,83 @@ const preparePairingRegistration = Effect.fn(
     ...route,
     credential: new BearerConnectionCredential({
       token: access.access_token,
+      ...(gateway ? { desktopGatewayCode: gateway.code } : {}),
     }),
   });
 });
 
+const syncGateway = Effect.fn("desktopGateway.sync")(function* (
+  base: string,
+  code: string,
+  automatic: boolean,
+) {
+  const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+  const ids = yield* listGateway(base, code);
+  const saved = yield* SubscriptionRef.get(registry.entries);
+  const generation = yield* registry.relayGeneration;
+  const removed = automatic ? yield* (yield* Persistence.ConnectionTargetStore).listRemoved : [];
+  const results = yield* Effect.forEach(
+    [...new Set(ids)],
+    (id) =>
+      Effect.gen(function* () {
+        const existing = saved.get(id);
+        if (existing) {
+          const sameGateway = connectionRoutes(existing).some((route) => {
+            const profile = Option.getOrNull(route.profile);
+            return (
+              profile?._tag === "BearerConnectionProfile" &&
+              profile.httpBaseUrl === new URL("/desktop/" + id + "/", base).toString()
+            );
+          });
+          if (!sameGateway) return undefined;
+          if (automatic) return id;
+        }
+        if (removed.includes(id)) return undefined;
+        const registration = yield* preparePairingRegistration(
+          { expectedEnvironmentId: id },
+          { base, code, id },
+        );
+        yield* registry.register(
+          registration,
+          automatic ? { adopt: generation } : { knownAddressOnly: true },
+        );
+        return id;
+      }).pipe(Effect.orElseSucceed(() => undefined)),
+    { concurrency: 4 },
+  );
+  const first = results.find((id) => id !== undefined);
+  if (!first) return yield* gatewayError();
+  return first;
+});
+
+export const refreshDesktopGateways = Effect.gen(function* () {
+  const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+  const credentials = yield* ConnectionCredentialStore.ConnectionCredentialStore;
+  const gateways = new Map<string, string>();
+  for (const entry of (yield* SubscriptionRef.get(registry.entries)).values()) {
+    if (!entry.enabled) continue;
+    for (const route of connectionRoutes(entry)) {
+      const profile = Option.getOrNull(route.profile);
+      if (profile?._tag !== "BearerConnectionProfile" || !profile.httpBaseUrl.includes("/desktop/"))
+        continue;
+      const url = new URL(profile.httpBaseUrl);
+      if (!desktopGatewayPrefix(url) || gateways.has(url.origin)) continue;
+      const credential = Option.getOrNull(yield* credentials.get(profile.connectionId));
+      if (credential?._tag === "BearerConnectionCredential" && credential.desktopGatewayCode)
+        gateways.set(url.origin, credential.desktopGatewayCode);
+    }
+  }
+  for (const [base, code] of gateways) yield* syncGateway(base, code, true).pipe(Effect.ignore);
+}).pipe(Effect.ignore);
+
 const registerPairingConnection = Effect.fn(
   "clientRuntime.connection.onboarding.registerPairingConnection",
 )(function* (input: PairingConnectionInput) {
+  const target = yield* resolvePairingTarget(input);
+  if (gatewayCode.test(target.credential)) {
+    if (input.expectedEnvironmentId !== undefined) return yield* gatewayError();
+    return yield* syncGateway(target.httpBaseUrl, target.credential, false);
+  }
   const registration = yield* preparePairingRegistration(input);
   const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
   const knownAddressOnly = input.expectedEnvironmentId === undefined;
@@ -552,6 +639,7 @@ export const make = Effect.gen(function* () {
   const httpClient = yield* HttpClient.HttpClient;
   const ssh = yield* ClientCapabilities.SshEnvironmentGateway;
   const credentials = yield* ConnectionCredentialStore.ConnectionCredentialStore;
+  const persistence = yield* Persistence.ConnectionTargetStore;
 
   // Provisioning retains the delegated onboarding operation spans.
   return ConnectionOnboarding.of({
@@ -559,6 +647,7 @@ export const make = Effect.gen(function* () {
       function* (input) {
         return yield* registerPairingConnection(input);
       },
+      Effect.provideService(Persistence.ConnectionTargetStore, persistence),
       Effect.provideService(EnvironmentRegistry.EnvironmentRegistry, registry),
       Effect.provideService(ClientCapabilities.ClientPresentation, presentation),
       Effect.provideService(HttpClient.HttpClient, httpClient),
