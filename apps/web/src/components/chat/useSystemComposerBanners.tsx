@@ -1,3 +1,4 @@
+import { wakeDevcontainer } from "../../hooks/useThreadDevcontainer";
 import { useOwnerWindow } from "../../lib/ownerWindow";
 import { T, msg, useGT, useMessages } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -98,6 +99,8 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
     ENVIRONMENT_RECONNECT_WARNING_GRACE_MS,
   );
   const handleReconnectActiveEnvironment = async (environmentId: EnvironmentId) => {
+    if (activeEnvironment?.environmentId === environmentId)
+      await wakeDevcontainer(activeEnvironment.entry);
     // A retry does nothing while the environment is switched off.
     const result =
       activeEnvironment?.entry.enabled === false

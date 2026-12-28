@@ -1,3 +1,4 @@
+import { wakeDevcontainer } from "../../hooks/useThreadDevcontainer";
 import { HostAccess, useHostRoute } from "./HostAccess";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
@@ -411,7 +412,9 @@ export function SavedBackendListRow({
             <ConnectionDiagnosisPanel
               hostLabel={environment.label}
               diagnosis={diagnosis}
-              onRetry={() => void retryNow(environmentId)}
+              onRetry={() =>
+                void wakeDevcontainer(environment.entry).then(() => retryNow(environmentId))
+              }
               reloadsToRetry={environment.connection.signInMissing === true}
               onAddRoute={relayOnly ? () => onAddRoute(environment) : null}
             />

@@ -26,6 +26,14 @@ function failure(error: unknown) {
   });
 }
 
+export const wakeDevcontainer = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.WAKE_DEVCONTAINER,
+  payload: Schema.Array(Schema.String),
+  result: Schema.Boolean,
+  handler: (hosts) =>
+    Effect.tryPromise({ try: () => Docker.wakeDevcontainer(hosts), catch: failure }),
+});
+
 export const discoverDevcontainers = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.DISCOVER_DEVCONTAINERS_CHANNEL,
   payload: Schema.Void,
