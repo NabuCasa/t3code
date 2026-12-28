@@ -1,29 +1,29 @@
 import type * as Scope from "effect/Scope";
-// /mcp/up/<name>: a verbatim relay to the upstream a session was routed to (McpGateway).
-// Only the bytes pass through, never T3's schemas, so foreign payloads and SSE reach the agent
-// as the upstream sent them. The session's T3 bearer stops here; the upstream's own token is
-// added here and goes nowhere else.
-import { mcpServerVariableRecord, type ThreadId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Shared from "./SharedMcp.ts";
+// HTTP routes relay bytes verbatim, except Antigravity's quoted argument keys, and add the upstream
+// token on the last hop.
+// Claude command routes use the same session check before bridging JSON-RPC to stdio.
+import { mcpServerVariableRecord } from "@t3tools/contracts/agentTools";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
-import {
-  FetchHttpClient,
-  HttpClient,
-  HttpClientRequest,
-  HttpRouter,
-  HttpServerRequest,
-  HttpServerResponse,
-} from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { deriveProviderInstanceConfigMap } from "../provider/ProviderInstanceRegistryHydration.ts";
 import { requestUrl } from "../requestUrl.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { mayHoldQuotedKeys, unwrapQuotedArgumentKeys } from "./antigravityToolCall.ts";
 import * as McpClientOAuth from "./McpClientOAuth.ts";
 import * as McpGateway from "./McpGateway.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
@@ -112,7 +112,11 @@ export const makeHandler = Effect.gen(function* () {
    * recorded when a session is prepared; settings or the thread's switches may have changed since.
    */
   const stillAllowed = Effect.fn("McpGatewayHttp.stillAllowed")(
-    function* (threadId: ThreadId, upstream: McpGateway.McpGatewayUpstream, shared: boolean) {
+    function* (
+      threadId: ThreadId,
+      upstream: Parameters<typeof gatewayStillAllows>[2],
+      shared = false,
+    ) {
       return gatewayStillAllows(
         yield* settings.getSettings,
         shared ? { projectId: null } : yield* projections.getThreadShell(threadId),
@@ -159,7 +163,7 @@ export const makeHandler = Effect.gen(function* () {
         },
       );
     }
-    if (!shared && name.startsWith("~")) {
+    if (!shared && /^~[a-f0-9]{64}\./u.test(name)) {
       const headers: Record<string, string> = {};
       for (const [key, value] of Object.entries(request.headers)) {
         if (value !== undefined && (isForwardedRequestHeader(key) || key === SESSION_HEADER))
@@ -191,9 +195,13 @@ export const makeHandler = Effect.gen(function* () {
         current.revoked ? AbortSignal.any([current.revoked, attached]) : attached,
       );
     }
-    const route = yield* gateway.upstream(scope, name);
+    const { threadId, providerSessionId } = scope.thread;
+    const route = name.startsWith("~")
+      ? (yield* gateway.stdio(threadId, providerSessionId))?.get(name)
+      : yield* gateway.upstream(scope, name);
     const allowed =
-      route !== undefined && (yield* stillAllowed(scope.thread.threadId, route.upstream, !!shared));
+      route &&
+      (yield* stillAllowed(threadId, "upstream" in route ? route.upstream : route, !!shared));
     if (route === undefined || !allowed) {
       yield* Effect.logWarning("mcp-gateway.refused", {
         threadId: scope.thread.threadId,
@@ -202,12 +210,11 @@ export const makeHandler = Effect.gen(function* () {
       });
       return HttpServerResponse.empty({ status: 404 });
     }
-    const { upstream } = route;
 
     // An upstream session belongs to the credential it was created for; an unknown one is
     // answered as expired, so the agent starts its own.
     const sessionId = request.headers[SESSION_HEADER];
-    if (sessionId !== undefined && !route.ownsSession(sessionId)) {
+    if (sessionId !== undefined && "ownsSession" in route && !route.ownsSession(sessionId)) {
       return HttpServerResponse.empty({ status: 404 });
     }
 
@@ -221,8 +228,26 @@ export const makeHandler = Effect.gen(function* () {
       );
       if (Option.isNone(read)) return HttpServerResponse.empty({ status: 413 });
       body = read.value;
+      if (mayHoldQuotedKeys(body)) {
+        const instances = deriveProviderInstanceConfigMap(yield* settings.getSettings);
+        if (instances[scope.thread.providerInstanceId]?.driver === "antigravity") {
+          body = unwrapQuotedArgumentKeys(body);
+        }
+      }
     }
 
+    if ("handle" in route) {
+      const current = yield* registry.resolve(bearer);
+      if (
+        current?.thread.threadId !== threadId ||
+        current.thread.providerSessionId !== providerSessionId ||
+        (yield* gateway.stdio(threadId, providerSessionId))?.get(name) !== route ||
+        !(yield* stillAllowed(threadId, route))
+      )
+        return HttpServerResponse.empty({ status: 404 });
+      return yield* route.handle(method, sessionId, body);
+    }
+    const { upstream } = route;
     const forwarded: Record<string, string> = {};
     for (const [header, value] of Object.entries(request.headers)) {
       if (value !== undefined && isForwardedRequestHeader(header)) forwarded[header] = value;
@@ -376,10 +401,7 @@ const layerPolicyWatch = Layer.effectDiscard(
   Effect.gen(function* () {
     const settings = yield* ServerSettings.ServerSettingsService;
     const gateway = yield* McpGateway.McpGateway;
-    yield* settings.streamChanges.pipe(
-      Stream.runForEach(() => gateway.policyChanged),
-      Effect.forkScoped,
-    );
+    yield* settings.streamChanges.pipe(Stream.runForEach(gateway.policyChanged), Effect.forkScoped);
   }),
 );
 
