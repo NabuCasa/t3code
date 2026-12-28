@@ -1,8 +1,8 @@
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { isLoopbackHost } from "@t3tools/shared/preview";
 
-import { providerCallbackIsLocal } from "./ProviderSettingsPanel.logic";
+import { providerCallbackIsLocal } from "@t3tools/client-runtime/provider-instance-settings";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { environmentPresentations } from "../../state/presentation";
 import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";

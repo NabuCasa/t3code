@@ -7,7 +7,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 import * as NodeTimers from "node:timers";
-import type { DesktopDevcontainer, DesktopGrant } from "@t3tools/contracts";
+import type { DesktopDevcontainer, DesktopGrant } from "@t3tools/contracts/ipc";
 import { buildRemoteLaunchScript, buildRemoteT3RunnerScript } from "@t3tools/ssh/tunnel";
 
 const run = NodeUtil.promisify(NodeChildProcess.execFile);

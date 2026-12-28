@@ -8,12 +8,12 @@ import * as Runtime from "./runtime.ts";
 import { githubOwner, prepareGithub, shareGithub, verifyGithubMode } from "./github.ts";
 import * as NodeNet from "node:net";
 import { buildRemoteLaunchScript } from "@t3tools/ssh/tunnel";
+import { isRuntimeModeAbove } from "@t3tools/contracts/providerPolicy";
 import {
-  isRuntimeModeAbove,
   type DesktopDevcontainer,
   type DesktopGithubAccess,
   type DesktopGrant,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/ipc";
 
 function docker(args: string[], script?: string, command = "docker") {
   return new Promise<string>((resolve, reject) => {
