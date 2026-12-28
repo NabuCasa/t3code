@@ -105,10 +105,13 @@ async function sign(data: Buffer, identity: Identity, signal: AbortSignal) {
   }
 }
 
+export const clearSigning =
+  'rm -f "$HOME/.t3/ssh-launch/devcontainer/signing.config" "$HOME/.t3/ssh-launch/devcontainer/git-sign" || exit 1';
+
 // Git reads the optional include on each invocation, so revocation doesn't
 // require editing the shared checkout or restarting a running terminal.
 export const signingEnvironment = (approved: boolean) => `
-${approved ? "" : 'rm -f "$HOME/.t3/ssh-launch/devcontainer/signing.config" || exit 1'}
+${approved ? "" : clearSigning}
 n=\${GIT_CONFIG_COUNT:-0}
 export "GIT_CONFIG_KEY_$n=include.path" "GIT_CONFIG_VALUE_$n=$HOME/.t3/ssh-launch/devcontainer/signing.config"
 export GIT_CONFIG_COUNT=$((n+1))
@@ -143,7 +146,8 @@ sub install {
 unlink $socket if -S $socket;
 my $server=IO::Socket::UNIX->new(Local=>$socket,Listen=>4) or die;
 my $inode=(stat $socket)[1];
-END { if ($inode && ((stat $socket)[1]||0)==$inode) { unlink $socket,$config,$helper; } }
+# A lost connection must leave Git requiring signatures until explicit revocation.
+END { if ($inode && ((stat $socket)[1]||0)==$inode) { unlink $socket; } }
 install($helper,<<'SIGN',0700);
 #!/usr/bin/perl
 use strict; use IO::Socket::UNIX; use MIME::Base64; use FindBin;

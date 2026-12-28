@@ -121,10 +121,15 @@ it.skipIf(NodeProcess.platform !== "linux")(
       const closed = new Promise<void>((resolve) => restarted.once("close", () => resolve()));
       stop();
       await closed;
+      // A desktop shutdown is not a revocation. Even with a usable local
+      // identity, Git must refuse both operations while the signer is down.
+      const local = "-c user.name=Guest -c user.email=guest@example.org ";
+      await expect(git(local + "commit --allow-empty -m disconnected")).rejects.toThrow();
+      await expect(git(local + "tag -m disconnected offline")).rejects.toThrow();
+      await exec("sh", ["-ec", signingEnvironment(false)], { env });
       await expect(NodeFSP.stat(stale)).rejects.toMatchObject({ code: "ENOENT" });
-      await git(
-        "-c user.name=Guest -c user.email=guest@example.org commit --allow-empty -m unsigned",
-      );
+      await git(local + "commit --allow-empty -m unsigned");
+      await git(local + "tag -m unsigned offline");
       await expect(git("commit -S --allow-empty -m revoked")).rejects.toThrow();
     } finally {
       stop?.();

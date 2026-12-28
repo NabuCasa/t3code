@@ -3,7 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeProcess from "node:process";
 import * as NodePath from "node:path";
-import { shareSigning, signingIdentity, signingEnvironment } from "./signing.ts";
+import { clearSigning, shareSigning, signingIdentity, signingEnvironment } from "./signing.ts";
 import * as Runtime from "./runtime.ts";
 import { githubOwner, prepareGithub, shareGithub, verifyGithubMode } from "./github.ts";
 import * as NodeNet from "node:net";
@@ -648,9 +648,16 @@ export function finishRouteSave(raw: string, saved: boolean) {
   }
   // A failed removal leaves the previous catalog authoritative, including offline routes.
   if (saved) {
-    for (const f of forwards.values()) if (f.saved && !hasProfile(catalog, f.port)) close(f);
+    for (const f of forwards.values())
+      if (f.saved && !hasProfile(catalog, f.port)) {
+        close(f);
+        if (f.signing) void removeSigning(f.id).catch(() => undefined);
+      }
     for (const route of unavailable.values())
-      if (!hasProfile(catalog, route.port)) unavailable.delete(route.id);
+      if (!hasProfile(catalog, route.port)) {
+        unavailable.delete(route.id);
+        if (route.signing) void removeSigning(route.id).catch(() => undefined);
+      }
   }
 }
 export function withRoutes(
@@ -892,6 +899,29 @@ function stopSigning(f: Forward) {
   delete f.stopSigning;
 }
 
+// Serialize guest file changes so an old handshake cannot reinstall revoked
+// defaults, and a delayed cleanup cannot remove a new approval.
+const signingWrites = new Map<string, Promise<void>>();
+async function writeSigning(id: string, write: () => Promise<void>) {
+  const pending = (signingWrites.get(id) ?? Promise.resolve()).catch(() => undefined).then(write);
+  signingWrites.set(id, pending);
+  try {
+    await pending;
+  } finally {
+    if (signingWrites.get(id) === pending) signingWrites.delete(id);
+  }
+}
+
+function removeSigning(id: string) {
+  return writeSigning(id, async () => {
+    const row = (await inspections()).find((r) => r.id === id);
+    const target = row && parseContainer(row);
+    // Offline containers are cleaned by signingEnvironment on the next launch.
+    if (target?.running && !target.sandbox && !currentRoute(id)?.signing)
+      await Runtime.execute(target, ["sh", "-ec", clearSigning], "");
+  });
+}
+
 async function connectSigning(f: Forward) {
   const pin = f.signing;
   if (!pin || f.sandbox || !f.saved || f.stopSigning || f.signingPending) return;
@@ -905,15 +935,18 @@ async function connectSigning(f: Forward) {
     const row = (await inspections()).find((r) => r.id === f.id);
     const target = row && parseContainer(row);
     if (!target?.running || !valid()) throw new Error("Devcontainer unavailable.");
-    const stop = await shareSigning(f.id, target.user, identity, () => {
-      if (valid()) {
-        delete f.stopSigning;
-        delete f.signingPending;
-        retrySigning(f);
-      }
+    await writeSigning(f.id, async () => {
+      if (!valid()) return;
+      const stop = await shareSigning(f.id, target.user, identity, () => {
+        if (valid()) {
+          delete f.stopSigning;
+          delete f.signingPending;
+          retrySigning(f);
+        }
+      });
+      if (!valid()) stop();
+      else f.stopSigning = stop;
     });
-    if (!valid()) stop();
-    else f.stopSigning = stop;
   } finally {
     if (valid() && !f.stopSigning) delete f.signingPending;
   }
@@ -954,7 +987,8 @@ export function prepareHostSigning(id: string, pin: string) {
         },
         commit() {
           check();
-          if (!pin || !f) return undefined;
+          if (!pin) return () => removeSigning(id);
+          if (!f) return undefined;
           f.signing = pin;
           return async () => {
             try {
