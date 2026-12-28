@@ -8,6 +8,7 @@ import * as NodeModule from "node:module";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Match the child process stderr stream used by the relay.
 import * as NodeStream from "node:stream";
 import * as NodeNet from "node:net";
+import { clearSigning } from "./signing.ts";
 import * as Github from "./github.ts";
 import * as Runtime from "./runtime.ts";
 import { describe, it, expect, vi } from "vite-plus/test";
@@ -49,18 +50,7 @@ describe("devcontainer discovery", () => {
     metadata: JSON.stringify([{ remoteUser: "node" }, { remoteUser: "vscode" }]),
     mounts: [{ Source: "/projects/app", Destination: "/workspaces/app" }],
   };
-  it("shares one GitHub setup across a retry and recovery, disposing it on revocation", async () => {
-    const listener = NodeNet.createServer();
-    await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
-    const address = listener.address();
-    if (!address || typeof address === "string") throw new Error("Expected TCP listener");
-    const port = address.port;
-    await new Promise<void>((resolve) => listener.close(() => resolve()));
-    const apps = [{ remotePort: 3000, port }];
-    const saved = JSON.stringify({
-      profiles: [{ httpBaseUrl: "http://127.0.0.1:" + port }],
-      devcontainers: [{ id: row.id, port, remotePort: 3773, github: true, apps }],
-    });
+  function mockRunningContainer() {
     const childProcess = NodeProcess.getBuiltinModule("child_process");
     const docker = vi
       .spyOn(childProcess, "execFile")
@@ -80,6 +70,50 @@ describe("devcontainer discovery", () => {
         return new childProcess.ChildProcess();
       });
     NodeModule.syncBuiltinESMExports();
+    return docker;
+  }
+  it("preserves signing defaults when a replacement port fails to attach", async () => {
+    const listener = NodeNet.createServer();
+    await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
+    const address = listener.address();
+    if (!address || typeof address === "string") throw new Error("Expected TCP listener");
+    const { port } = address;
+    const raw = JSON.stringify({
+      profiles: [{ httpBaseUrl: "http://127.0.0.1:" + port }],
+      devcontainers: [{ id: row.id, port, remotePort: 3773, signing: "pin" }],
+    });
+    const docker = mockRunningContainer();
+    using _boxes = vi.spyOn(Runtime, "sandboxes").mockResolvedValue([]);
+    using _archive = vi.spyOn(Runtime, "guestArchive").mockResolvedValue("archive");
+    using _install = vi.spyOn(Runtime, "install").mockResolvedValue("launch");
+    using launch = vi.spyOn(Runtime, "execute").mockRejectedValue(new Error("launch failed"));
+    try {
+      await restoreRoutes(raw, "0.1.17", "");
+      await expect(attach(row.id, "0.1.17")).rejects.toThrow("launch failed");
+      const script = String(launch.mock.calls[0]![2]);
+      expect(script).toContain("signing.config");
+      expect(script).not.toContain(clearSigning);
+      expect(JSON.parse(withRoutes(raw)).devcontainers[0].signing).toBe("pin");
+    } finally {
+      listener.close();
+      closeAll();
+      docker.mockRestore();
+      NodeModule.syncBuiltinESMExports();
+    }
+  });
+  it("shares one GitHub setup across a retry and recovery, disposing it on revocation", async () => {
+    const listener = NodeNet.createServer();
+    await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
+    const address = listener.address();
+    if (!address || typeof address === "string") throw new Error("Expected TCP listener");
+    const port = address.port;
+    await new Promise<void>((resolve) => listener.close(() => resolve()));
+    const apps = [{ remotePort: 3000, port }];
+    const saved = JSON.stringify({
+      profiles: [{ httpBaseUrl: "http://127.0.0.1:" + port }],
+      devcontainers: [{ id: row.id, port, remotePort: 3773, github: true, apps }],
+    });
+    const docker = mockRunningContainer();
     using _boxes = vi.spyOn(Runtime, "sandboxes").mockResolvedValue([]);
     using _archive = vi.spyOn(Runtime, "guestArchive").mockResolvedValue("archive");
     using launch = vi.spyOn(Runtime, "execute").mockResolvedValue('{"remotePort":3773}');
