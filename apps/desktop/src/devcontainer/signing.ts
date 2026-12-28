@@ -75,11 +75,14 @@ export function validSigningObject(data: Buffer, identity: Identity) {
   const prefix = (commit ? "committer " : "tagger ") + identity.name + " <" + identity.email + "> ";
   if (!actor.startsWith(prefix) || !/^\d+ [+-]\d{4}$/u.test(actor.slice(prefix.length)))
     return false;
-  // Commits may carry optional headers such as encoding and multiline mergetag.
+  // Only accept extra headers Git emits before signing a commit.
+  let mergetag = false;
   while (offset < header.length) {
     const line = next();
-    if (!commit || /^(tree|parent|author|committer) /u.test(line) || !line.includes(" "))
-      return false;
+    if (!commit) return false;
+    if (mergetag && line.startsWith(" ")) continue;
+    mergetag = /^mergetag object (?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(line);
+    if (!mergetag && !/^encoding \S+$/u.test(line)) return false;
   }
   return true;
 }
@@ -124,6 +127,8 @@ if ($ARGV[1]) {
   local $/="\0";
   die unless grep { /^GIT_CONFIG_VALUE_\d+=\Q$dir\E\/signing\.config\x00$/ } <$env>;
 }
+# Normal termination and stalled clients must run the inode-guarded END cleanup.
+$SIG{TERM}=$SIG{HUP}=$SIG{ALRM}=sub { exit 0 };
 my $socket="signing.sock";
 my $config="signing.config";
 my $helper="git-sign";

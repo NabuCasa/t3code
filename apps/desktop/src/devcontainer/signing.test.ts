@@ -80,18 +80,20 @@ it.skipIf(NodeProcess.platform !== "linux")(
       await NodeFSP.writeFile(stale, "[commit]\n gpgsign = true\n");
       await exec("sh", ["-ec", signingEnvironment(false)], { env });
       await expect(NodeFSP.stat(stale)).rejects.toMatchObject({ code: "ENOENT" });
-      const broker = NodeChildProcess.spawn(
-        "sh",
-        [
-          "-ec",
-          setup + 'echo $$ > "$HOME/.t3/ssh-launch/devcontainer/pid"\nexec "$@"',
+      const launch = () =>
+        NodeChildProcess.spawn(
           "sh",
-          cmd!,
-          ...args,
-          "managed",
-        ],
-        { env },
-      );
+          [
+            "-ec",
+            setup + 'echo $$ > "$HOME/.t3/ssh-launch/devcontainer/pid"\nexec "$@"',
+            "sh",
+            cmd!,
+            ...args,
+            "managed",
+          ],
+          { env },
+        );
+      const broker = launch();
       stop = await startSigner(broker, identity, () => {});
       const git = (command: string) =>
         exec("sh", ["-ec", setup + "git " + command], { cwd: guest, env });
@@ -108,7 +110,21 @@ it.skipIf(NodeProcess.platform !== "linux")(
       await expect(
         git("-c user.email=other@example.org commit --allow-empty -m denied"),
       ).rejects.toThrow();
+      const crashed = new Promise<void>((resolve) => broker.once("close", () => resolve()));
+      broker.kill("SIGKILL");
+      await crashed;
+      await expect(git("commit --allow-empty -m disconnected")).rejects.toThrow();
+      const restarted = launch();
+      stop = await startSigner(restarted, identity, () => {});
+      await git("commit --allow-empty -m restarted");
+      await git("-c gpg.ssh.allowedSignersFile=allowed verify-commit HEAD");
+      const closed = new Promise<void>((resolve) => restarted.once("close", () => resolve()));
       stop();
+      await closed;
+      await expect(NodeFSP.stat(stale)).rejects.toMatchObject({ code: "ENOENT" });
+      await git(
+        "-c user.name=Guest -c user.email=guest@example.org commit --allow-empty -m unsigned",
+      );
       await expect(git("commit -S --allow-empty -m revoked")).rejects.toThrow();
     } finally {
       stop?.();
@@ -127,6 +143,8 @@ it("rejects incomplete Git objects before signing", () => {
     `tree ${hash}\ncommitter ${actor}\n\nmessage`,
     `tree ${hash}\nauthor ${actor}\ncommitter ${actor}`,
     `tree ${hash}\nauthor ${actor}\n\ncommitter ${actor}`,
+    `tree ${hash}\nauthor ${actor}\ncommitter ${actor}\n arbitrary continuation\n\nmessage`,
+    `tree ${hash}\nauthor ${actor}\ncommitter ${actor}\ngpgsig unexpected\n\nmessage`,
     `object ${hash}\ntagger ${actor}\n\nmessage`,
     `object ${hash}\ntype commit\ntagger ${actor}\n\nmessage`,
   ]) {
