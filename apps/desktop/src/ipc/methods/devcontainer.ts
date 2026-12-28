@@ -75,6 +75,7 @@ const saveAccess = Effect.fn("desktop.hostAccess.save")(function* (
   prepare: () => {
     reduction?: ((raw: string) => string) | undefined;
     validate: () => Promise<{
+      rollback?: () => Promise<void>;
       catalog: (raw: string) => string;
       commit: () => (() => Promise<void>) | undefined;
     }>;
@@ -100,6 +101,11 @@ const saveAccess = Effect.fn("desktop.hostAccess.save")(function* (
   const change = yield* Effect.tryPromise({ try: staged.validate, catch: failure });
   const start = yield* serializeCatalog(persist(change.catalog, change.commit)).pipe(
     Effect.mapError(failure),
+    Effect.onError(() =>
+      change.rollback
+        ? Effect.promise(() => change.rollback!().catch(() => undefined))
+        : Effect.void,
+    ),
   );
   if (start) yield* Effect.tryPromise({ try: start, catch: failure });
   return true;

@@ -144,6 +144,12 @@ sub install {
   chmod $mode,$path or die;
   rename $path,$file or die;
 }
+# Require signing before the desktop persists approval. No socket or key
+# is available through this step, even if subsequent activation fails.
+if (($ARGV[1] || "") eq "prepare") {
+  install($config, "[commit]\n gpgsign = true\n[tag]\n gpgsign = true\n[gpg]\n format = ssh\n[gpg \"ssh\"]\n program = /bin/false\n",0600);
+  exit 0;
+}
 unlink $socket if -S $socket;
 my $server=IO::Socket::UNIX->new(Local=>$socket,Listen=>4) or die;
 my $inode=(stat $socket)[1];
@@ -256,6 +262,8 @@ export function startSigner(
     });
   });
 }
+
+export const prepareSigningArgs = ["perl", "-e", remoteHome + broker, "", "prepare"];
 
 export function signerArgs(identity: Identity) {
   const config = `[user]

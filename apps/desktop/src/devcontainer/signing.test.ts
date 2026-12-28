@@ -8,6 +8,7 @@ import * as NodeProcess from "node:process";
 import { it, expect, vi } from "vite-plus/test";
 import { prepareGithub } from "./github.ts";
 import {
+  prepareSigningArgs,
   signingIdentity,
   signerArgs,
   signingEnvironment,
@@ -80,24 +81,21 @@ it.skipIf(NodeProcess.platform !== "linux")(
       await NodeFSP.writeFile(stale, "[commit]\n gpgsign = true\n");
       await exec("sh", ["-ec", signingEnvironment(false)], { env });
       await expect(NodeFSP.stat(stale)).rejects.toMatchObject({ code: "ENOENT" });
-      const launch = () =>
-        NodeChildProcess.spawn(
-          "sh",
-          [
-            "-ec",
-            setup + 'echo $$ > "$HOME/.t3/ssh-launch/devcontainer/pid"\nexec "$@"',
-            "sh",
-            cmd!,
-            ...args,
-            "managed",
-          ],
-          { env },
-        );
-      const broker = launch();
-      stop = await startSigner(broker, identity, () => {});
+      const managed = setup + 'echo $$ > "$HOME/.t3/ssh-launch/devcontainer/pid"\nexec "$@"';
       const git = (command: string) =>
         exec("sh", ["-ec", setup + "git " + command], { cwd: guest, env });
       await git("init -q");
+      await git(
+        "-c user.name=Guest -c user.email=guest@example.org commit --allow-empty -m initial",
+      );
+      await exec("sh", ["-ec", managed, "sh", ...prepareSigningArgs], { env });
+      const local = "-c user.name=Guest -c user.email=guest@example.org ";
+      await expect(git(local + "commit --allow-empty -m pending")).rejects.toThrow();
+      await expect(git(local + "tag -m pending pending")).rejects.toThrow();
+      const launch = () =>
+        NodeChildProcess.spawn("sh", ["-ec", managed, "sh", cmd!, ...args, "managed"], { env });
+      const broker = launch();
+      stop = await startSigner(broker, identity, () => {});
       expect((await git("config --get credential.https://github.com.helper")).stdout).toContain(
         "git-credential-t3",
       );
@@ -123,7 +121,6 @@ it.skipIf(NodeProcess.platform !== "linux")(
       await closed;
       // A desktop shutdown is not a revocation. Even with a usable local
       // identity, Git must refuse both operations while the signer is down.
-      const local = "-c user.name=Guest -c user.email=guest@example.org ";
       await expect(git(local + "commit --allow-empty -m disconnected")).rejects.toThrow();
       await expect(git(local + "tag -m disconnected offline")).rejects.toThrow();
       await exec("sh", ["-ec", signingEnvironment(false)], { env });

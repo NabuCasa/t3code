@@ -3,7 +3,13 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeProcess from "node:process";
 import * as NodePath from "node:path";
-import { clearSigning, shareSigning, signingIdentity, signingEnvironment } from "./signing.ts";
+import {
+  prepareSigningArgs,
+  clearSigning,
+  shareSigning,
+  signingIdentity,
+  signingEnvironment,
+} from "./signing.ts";
 import * as Runtime from "./runtime.ts";
 import { githubOwner, prepareGithub, shareGithub, verifyGithubMode } from "./github.ts";
 import * as NodeNet from "node:net";
@@ -410,6 +416,7 @@ interface Forward extends Listener {
   signingRetry?: NodeJS.Timeout;
   stopSigning?: () => void;
   signingPending?: AbortController;
+  preparingSigning?: symbol;
   grants: readonly DesktopGrant[];
   stateDir: string;
   preferred: NonNullable<Route["apps"]>;
@@ -802,25 +809,27 @@ async function launch(f: Forward, target: DesktopDevcontainer, access = f.github
     : buildRemoteLaunchScript({ archiveVersion: f.version });
   const owner = typeof access === "string" ? access : undefined;
   if (owner && !/^[a-z0-9][a-z0-9-]{0,38}$/u.test(owner)) throw new Error("Invalid GitHub owner.");
-  const output = await Runtime.execute(
-    target,
-    // Pass the checkout name as data, even when its path contains shell syntax.
-    [
-      "sh",
-      "-s",
-      "--",
-      "devcontainer",
-      ...(target.sandbox ? [] : [NodePath.basename(target.folder) + " · Devcontainer"]),
-    ],
-    (target.sandbox
-      ? ""
-      : 'export T3CODE_ENVIRONMENT_LABEL="${T3CODE_ENVIRONMENT_LABEL:-$2}"\nset -- "$1"\n' +
-        (owner ? "export T3CODE_GITHUB_OWNER=" + owner + "\n" : "unset T3CODE_GITHUB_OWNER\n") +
-        prepareGithub +
-        signingEnvironment(!!currentRoute(f.id)?.signing)) +
-      'export T3CODE_HOME="$HOME/.t3"\n' +
-      (access ? "(\n" + script + "\n)\n" + verifyGithubMode : script),
-  );
+  const execute = () =>
+    Runtime.execute(
+      target,
+      // Pass the checkout name as data, even when its path contains shell syntax.
+      [
+        "sh",
+        "-s",
+        "--",
+        "devcontainer",
+        ...(target.sandbox ? [] : [NodePath.basename(target.folder) + " · Devcontainer"]),
+      ],
+      (target.sandbox
+        ? ""
+        : 'export T3CODE_ENVIRONMENT_LABEL="${T3CODE_ENVIRONMENT_LABEL:-$2}"\nset -- "$1"\n' +
+          (owner ? "export T3CODE_GITHUB_OWNER=" + owner + "\n" : "unset T3CODE_GITHUB_OWNER\n") +
+          prepareGithub +
+          signingEnvironment(!!currentRoute(f.id)?.signing || !!f.preparingSigning)) +
+        'export T3CODE_HOME="$HOME/.t3"\n' +
+        (access ? "(\n" + script + "\n)\n" + verifyGithubMode : script),
+    );
+  const output = target.sandbox ? await execute() : await writeSigning(f.id, execute);
   const { remotePort, remoteHost } = JSON.parse(output.split("\n").at(-1) ?? "{}");
   if (!validPort(remotePort) || (remoteHost && remoteHost !== "127.0.0.1"))
     throw new Error("Expected an IPv4 loopback server in the devcontainer.");
@@ -903,12 +912,12 @@ function stopSigning(f: Forward) {
 
 // Serialize guest file changes so an old handshake cannot reinstall revoked
 // defaults, and a delayed cleanup cannot remove a new approval.
-const signingWrites = new Map<string, Promise<void>>();
-async function writeSigning(id: string, write: () => Promise<void>) {
+const signingWrites = new Map<string, Promise<unknown>>();
+async function writeSigning<T>(id: string, write: () => Promise<T>) {
   const pending = (signingWrites.get(id) ?? Promise.resolve()).catch(() => undefined).then(write);
   signingWrites.set(id, pending);
   try {
-    await pending;
+    return await pending;
   } finally {
     if (signingWrites.get(id) === pending) signingWrites.delete(id);
   }
@@ -919,7 +928,12 @@ function removeSigning(id: string) {
     const row = (await inspections()).find((r) => r.id === id);
     const target = row && parseContainer(row);
     // Offline containers are cleaned by signingEnvironment on the next launch.
-    if (target?.running && !target.sandbox && !currentRoute(id)?.signing)
+    if (
+      target?.running &&
+      !target.sandbox &&
+      !currentRoute(id)?.signing &&
+      !forwards.get(id)?.preparingSigning
+    )
       await Runtime.execute(target, ["sh", "-ec", clearSigning], "");
   });
 }
@@ -974,15 +988,39 @@ export function prepareHostSigning(id: string, pin: string) {
     delete route.signing;
     if (f) {
       delete f.signing;
+      delete f.preparingSigning;
       stopSigning(f);
     }
   }
   return {
     async validate() {
-      if (pin && (!f?.saved || route.signing || (await signingIdentity()).pin !== pin))
-        throw new Error("Check the desktop identity and saved devcontainer.");
+      const preparation = Symbol();
+      const rollback = async () => {
+        if (f?.preparingSigning !== preparation) return;
+        delete f.preparingSigning;
+        await removeSigning(id);
+      };
+      if (pin) {
+        if (!f?.saved || route.signing || (await signingIdentity()).pin !== pin)
+          throw new Error("Check the desktop identity and saved devcontainer.");
+        const row = (await inspections()).find((r) => r.id === id);
+        const target = row && parseContainer(row);
+        if (!target?.running || target.sandbox) throw new Error("Devcontainer unavailable.");
+        try {
+          await writeSigning(id, async () => {
+            check();
+            f.preparingSigning = preparation;
+            await Runtime.execute(target, prepareSigningArgs, "");
+          });
+          check();
+        } catch (error) {
+          await rollback();
+          throw error;
+        }
+      }
       check();
       return {
+        rollback,
         catalog(raw: string) {
           check();
           return withRoutes(raw, { id, signing: pin });
@@ -991,6 +1029,7 @@ export function prepareHostSigning(id: string, pin: string) {
           check();
           if (!pin) return () => removeSigning(id);
           if (!f) return undefined;
+          delete f.preparingSigning;
           f.signing = pin;
           return async () => {
             try {
