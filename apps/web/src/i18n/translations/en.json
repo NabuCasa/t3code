@@ -1,10 +1,6 @@
 {
   "aa05c4334f2eb9d7": "Sign Git commits and tags with desktop identity",
-  "ae7f2c001d05b0c3": [
-    "Allow any process in this devcontainer to sign Git commits and tags as ",
-    ["identity"],
-    "?"
-  ],
+  "ae7f2c001d05b0c3": ["Allow any process in this devcontainer to sign Git commits and tags as ", ["identity"], "?"],
   "331feecbfd1a6ac7": "Environment added without agent access",
   "dd42e3ce85f61d44": "Allow desktop agents and trusted containers to work here with approval",
   "1c1ddbbd4567f2ab": "Disabled",

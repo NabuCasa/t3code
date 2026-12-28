@@ -1,10 +1,6 @@
 {
   "aa05c4334f2eb9d7": "Firmar commits y etiquetas de Git con la identidad del escritorio",
-  "ae7f2c001d05b0c3": [
-    "¿Permitir que cualquier proceso de este devcontainer firme commits y etiquetas de Git como ",
-    ["identity"],
-    "?"
-  ],
+  "ae7f2c001d05b0c3": ["¿Permitir que cualquier proceso de este devcontainer firme commits y etiquetas de Git como ", ["identity"], "?"],
   "331feecbfd1a6ac7": "Entorno añadido sin acceso de agentes",
   "dd42e3ce85f61d44": "Permitir que los agentes de escritorio y los contenedores de confianza trabajen aquí con aprobación",
   "1c1ddbbd4567f2ab": "Desactivado",

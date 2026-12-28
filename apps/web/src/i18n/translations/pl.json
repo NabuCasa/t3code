@@ -1,10 +1,6 @@
 {
   "aa05c4334f2eb9d7": "Podpisuj commity i tagi Git przy użyciu tożsamości z komputera",
-  "ae7f2c001d05b0c3": [
-    "Zezwolić wszystkim procesom w tym kontenerze na podpisywanie commitów i tagów Git jako ",
-    ["identity"],
-    "?"
-  ],
+  "ae7f2c001d05b0c3": ["Zezwolić wszystkim procesom w tym kontenerze na podpisywanie commitów i tagów Git jako ", ["identity"], "?"],
   "331feecbfd1a6ac7": "Dodano środowisko bez dostępu dla agentów",
   "dd42e3ce85f61d44": "Zezwalaj agentom aplikacji i zaufanym kontenerom na pracę tutaj po zatwierdzeniu",
   "1c1ddbbd4567f2ab": "Wyłączono",

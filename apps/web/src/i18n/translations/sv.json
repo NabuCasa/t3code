@@ -1,10 +1,6 @@
 {
   "aa05c4334f2eb9d7": "Signera Git-committar och taggar med datorns identitet",
-  "ae7f2c001d05b0c3": [
-    "Tillåt alla processer i denna utvecklingscontainer att signera Git-committar och taggar som ",
-    ["identity"],
-    "?"
-  ],
+  "ae7f2c001d05b0c3": ["Tillåt alla processer i denna utvecklingscontainer att signera Git-committar och taggar som ", ["identity"], "?"],
   "331feecbfd1a6ac7": "Miljön har lagts till utan agentåtkomst",
   "dd42e3ce85f61d44": "Tillåt skrivbordsagenter och betrodda containrar att arbeta här med godkännande",
   "1c1ddbbd4567f2ab": "Avstängt",
