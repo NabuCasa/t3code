@@ -810,7 +810,7 @@ async function launch(f: Forward, target: DesktopDevcontainer, access = f.github
       : 'export T3CODE_ENVIRONMENT_LABEL="${T3CODE_ENVIRONMENT_LABEL:-$2}"\nset -- "$1"\n' +
         (owner ? "export T3CODE_GITHUB_OWNER=" + owner + "\n" : "unset T3CODE_GITHUB_OWNER\n") +
         prepareGithub +
-        signingEnvironment) +
+        signingEnvironment(!!f.signing)) +
       'export T3CODE_HOME="$HOME/.t3"\n' +
       (access ? "(\n" + script + "\n)\n" + verifyGithubMode : script),
   );

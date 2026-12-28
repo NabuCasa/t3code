@@ -48,25 +48,44 @@ type Identity = Awaited<ReturnType<typeof signingIdentity>>;
 
 // This is a Git signing endpoint. Every process in the container can submit
 // commits or annotated tags, but it cannot send SSH-agent protocol messages.
-async function sign(data: Buffer, identity: Identity, signal: AbortSignal) {
+export function validSigningObject(data: Buffer, identity: Identity) {
   const end = data.indexOf("\n\n");
-  const header = data.toString("utf8", 0, end < 0 ? data.length : end);
-  const first = header.split("\n", 1)[0] ?? "";
-  const role = /^tree (?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(first)
-    ? "committer"
-    : /^object (?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(first)
-      ? "tagger"
-      : null;
-  const start = header.indexOf("\n" + role + " ");
-  const actor = start < 0 ? undefined : header.slice(start + 1).split("\n", 1)[0];
-  const prefix = role + " " + identity.name + " <" + identity.email + "> ";
-  if (
-    !role ||
-    !actor?.startsWith(prefix) ||
-    !/^\d+ [+-]\d{4}$/u.test(actor.slice(prefix.length)) ||
-    data.includes(0)
-  )
-    throw new Error("Invalid Git object or identity.");
+  if (end < 0 || data.includes(0)) return false;
+  const header = data.toString("utf8", 0, end);
+  let offset = 0;
+  function next() {
+    const newline = header.indexOf("\n", offset);
+    const line = header.slice(offset, newline < 0 ? undefined : newline);
+    offset = newline < 0 ? header.length : newline + 1;
+    return line;
+  }
+  const first = /^(tree|object) ([a-f0-9]{40}|[a-f0-9]{64})$/u.exec(next());
+  if (!first) return false;
+  const commit = first[1] === "tree";
+  if (commit) {
+    while (header.startsWith("parent ", offset)) {
+      const parent = next().slice(7);
+      if (parent.length !== first[2]?.length || !/^[a-f0-9]+$/u.test(parent)) return false;
+    }
+    if (!/^author [^<>]* <[^<>]*> -?\d+ [+-]\d{4}$/u.test(next())) return false;
+  } else {
+    if (!/^type (commit|tree|blob|tag)$/u.test(next()) || !/^tag \S+$/u.test(next())) return false;
+  }
+  const actor = next();
+  const prefix = (commit ? "committer " : "tagger ") + identity.name + " <" + identity.email + "> ";
+  if (!actor.startsWith(prefix) || !/^\d+ [+-]\d{4}$/u.test(actor.slice(prefix.length)))
+    return false;
+  // Commits may carry optional headers such as encoding and multiline mergetag.
+  while (offset < header.length) {
+    const line = next();
+    if (!commit || /^(tree|parent|author|committer) /u.test(line) || !line.includes(" "))
+      return false;
+  }
+  return true;
+}
+
+async function sign(data: Buffer, identity: Identity, signal: AbortSignal) {
+  if (!validSigningObject(data, identity)) throw new Error("Invalid Git object or identity.");
   const dir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-sign-"));
   try {
     const file = NodePath.join(dir, "key.pub");
@@ -85,7 +104,8 @@ async function sign(data: Buffer, identity: Identity, signal: AbortSignal) {
 
 // Git reads the optional include on each invocation, so revocation doesn't
 // require editing the shared checkout or restarting a running terminal.
-export const signingEnvironment = `
+export const signingEnvironment = (approved: boolean) => `
+${approved ? "" : 'rm -f "$HOME/.t3/ssh-launch/devcontainer/signing.config" || exit 1'}
 n=\${GIT_CONFIG_COUNT:-0}
 export "GIT_CONFIG_KEY_$n=include.path" "GIT_CONFIG_VALUE_$n=$HOME/.t3/ssh-launch/devcontainer/signing.config"
 export GIT_CONFIG_COUNT=$((n+1))

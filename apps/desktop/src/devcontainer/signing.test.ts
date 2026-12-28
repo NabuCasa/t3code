@@ -7,7 +7,13 @@ import * as NodeUtil from "node:util";
 import * as NodeProcess from "node:process";
 import { it, expect, vi } from "vite-plus/test";
 import { prepareGithub } from "./github.ts";
-import { signingIdentity, signerArgs, signingEnvironment, startSigner } from "./signing.ts";
+import {
+  signingIdentity,
+  signerArgs,
+  signingEnvironment,
+  startSigner,
+  validSigningObject,
+} from "./signing.ts";
 
 it.skipIf(NodeProcess.platform !== "linux")(
   "signs Git commits and tags with a pinned host key without guest agent access",
@@ -21,6 +27,7 @@ it.skipIf(NodeProcess.platform !== "linux")(
     let stop: (() => void) | undefined;
     try {
       vi.stubEnv("HOME", home);
+      vi.stubEnv("GIT_CONFIG_GLOBAL", home + "/.gitconfig");
       vi.stubEnv("SSH_AUTH_SOCK", socket);
       await NodeFSP.mkdir(guest + "/.t3/ssh-launch/devcontainer", { recursive: true });
       await run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", "key");
@@ -67,7 +74,12 @@ it.skipIf(NodeProcess.platform !== "linux")(
       };
       // Give the broker a real managed process to check, with the same restricted
       // GitHub configuration and environment as the signing Git subprocess.
-      const setup = "export T3CODE_GITHUB_OWNER=example\n" + prepareGithub + signingEnvironment;
+      const setup =
+        "export T3CODE_GITHUB_OWNER=example\n" + prepareGithub + signingEnvironment(true);
+      const stale = guest + "/.t3/ssh-launch/devcontainer/signing.config";
+      await NodeFSP.writeFile(stale, "[commit]\n gpgsign = true\n");
+      await exec("sh", ["-ec", signingEnvironment(false)], { env });
+      await expect(NodeFSP.stat(stale)).rejects.toMatchObject({ code: "ENOENT" });
       const broker = NodeChildProcess.spawn(
         "sh",
         [
@@ -106,3 +118,18 @@ it.skipIf(NodeProcess.platform !== "linux")(
     }
   },
 );
+
+it("rejects incomplete Git objects before signing", () => {
+  const identity = { name: "Test", email: "test@example.org", key: "", pin: "" };
+  const actor = "Test <test@example.org> 1700000000 +0000";
+  const hash = "a".repeat(40);
+  for (const object of [
+    `tree ${hash}\ncommitter ${actor}\n\nmessage`,
+    `tree ${hash}\nauthor ${actor}\ncommitter ${actor}`,
+    `tree ${hash}\nauthor ${actor}\n\ncommitter ${actor}`,
+    `object ${hash}\ntagger ${actor}\n\nmessage`,
+    `object ${hash}\ntype commit\ntagger ${actor}\n\nmessage`,
+  ]) {
+    expect(validSigningObject(Buffer.from(object), identity)).toBe(false);
+  }
+});
