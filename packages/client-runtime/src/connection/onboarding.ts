@@ -287,7 +287,14 @@ const syncGateway = Effect.fn("desktopGateway.sync")(function* (
           automatic ? { adopt: generation } : { knownAddressOnly: true },
         );
         return id;
-      }).pipe(Effect.orElseSucceed(() => undefined)),
+      }).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Desktop gateway could not pair an environment.", {
+            environmentId: id,
+            reason: error._tag,
+          }).pipe(Effect.as(undefined)),
+        ),
+      ),
     { concurrency: 4 },
   );
   const first = results.find((id) => id !== undefined);

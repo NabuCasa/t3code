@@ -178,3 +178,5 @@ export const CHOOSE_CUSTOM_FRONTEND_CHANNEL = "desktop:choose-custom-frontend";
 
 export const GET_HOST_SIGNING_IDENTITY = "desktop:get-host-signing-identity";
 export const SET_HOST_SIGNING = "desktop:set-host-signing";
+export const GATEWAY_ROUTES = "desktop:gateway-routes";
+export const GATEWAY_PAIR = "desktop:gateway-pair";

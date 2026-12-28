@@ -1,6 +1,41 @@
-# Pair an iPhone with the desktop SSH gateway
+# Access a desktop’s environments from another desktop or iPhone
 
-This fork can send an iPhone's T3 requests through the desktop's active SSH forwards. Pair Bluefin itself as usual and keep that connection. One additional scan adds the SSH environments. The App Store client lacks gateway discovery, so both apps need this fork.
+One pairing link adds the source desktop’s connected T3 environments to a second device. This includes the source desktop itself and its active SSH, direct, devcontainer and T3 Connect routes when those hosts permit pairing. The apps on both ends must include this fork’s gateway code. Existing independent connections stay in place.
+
+## Set up the source desktop
+
+Use Tailscale on all devices. Allow the clients to reach TCP port 47338 on the source desktop inside the tailnet. The gateway uses HTTP inside the encrypted tunnel. Keep the port private. The shared IPv4 address range alone cannot establish that a network is using Tailscale.
+
+From this checkout with Node 24, run the command below. Replace the example addresses with the Tailscale IPv4 addresses of the second desktop and the iPhone. Omit the last address for desktop only.
+
+```sh
+node --experimental-transform-types scripts/desktop-gateway.mjs \
+  "$HOME/.t3-desktop-gateway.json" "$(tailscale ip -4)" 100.64.1.2 100.64.1.3
+```
+
+Keep the output private. Each device gets its own link and QR code. Each grants access to request new sessions, including command execution, on current and future hosts. Only include devices you trust with that access. The command creates a private file and refuses to overwrite it. An older single-phone configuration keeps its SSH-only scope. To switch to the expanded scope, generate a new file and pair each client with its own new link.
+
+Fully quit the previous desktop instance before launching the fork. From a source checkout with dependencies installed and the [desktop prerequisites](../operations/00_development.md#linux-appimage-prerequisites), run the following in another terminal.
+
+```sh
+pnpm exec vp run build:desktop:bundle
+T3_DESKTOP_GATEWAY_CONFIG="$HOME/.t3-desktop-gateway.json" pnpm exec vp run start:desktop
+```
+
+Wait for the environments to connect. Keep the source desktop open while using the gateway.
+
+## Pair the second desktop
+
+1. Run the same fork on the second desktop. It needs no gateway configuration file.
+2. Open **Settings → Environments → Add environment → Remote link**.
+3. Paste the complete link for the second desktop in the host field. Leave agent access unchecked and select **Add environment**.
+4. Check the environment list and open threads on two different hosts.
+
+The client checks for new hosts on startup, when connectivity returns and about once a minute. Keep at least one gateway route enabled. Each host issues the client its own session. The source desktop retains its SSH keys and session credentials. An offline host, an environment reached through another gateway or a session without permission to issue a standard pairing code can be skipped. Previously saved hosts can remain visible offline.
+
+## Pair an iPhone
+
+Use **Settings → Environments → Add environment** in the fork’s iPhone app and scan the QR code for the phone. Allow local network access and connect. The App Store build lacks gateway discovery.
 
 ## Install the iPhone client
 
@@ -16,30 +51,6 @@ pnpm run ios:release --device
 
 This uses the fork's [Personal Team build](../../apps/mobile/README.md) without push notifications, widgets, the share extension or native Apple sign-in. Disabling upstream updates keeps the gateway code installed. Select your iPhone and signing team if Xcode asks. The release script regenerates the native iOS project, so save any manual changes to it first.
 
-## Enable the desktop gateway
+## Revoke access
 
-Use Tailscale on both devices. The gateway uses HTTP inside the encrypted tailnet. Keep the two devices on the same trusted tailnet and allow the phone to reach TCP port 47338 on the desktop. Do not expose that port publicly. The gateway checks the two addresses are in the shared IPv4 range, which does not by itself verify a Tailscale connection.
-
-On the desktop, use Node 24 and the repository root. Replace the example phone address with the iPhone's Tailscale IPv4 address.
-
-```sh
-node --experimental-transform-types scripts/desktop-gateway.mjs \
-  "$HOME/.t3-iphone-gateway.json" "$(tailscale ip -4)" 100.64.1.2
-```
-
-Keep this terminal open for the QR code. The command creates a private configuration file and refuses to overwrite it. Treat the QR code and file as credentials. A holder on the allowed phone can request standard T3 access, including command execution, on every active SSH environment, including later additions.
-
-Start the desktop build from this branch with the configuration path in its environment. Fully quit any previous instance first. For a source checkout with [desktop build prerequisites](../operations/00_development.md#linux-appimage-prerequisites), run these commands in a second terminal at the repository root.
-
-```sh
-pnpm exec vp run build:desktop:bundle
-T3_DESKTOP_GATEWAY_CONFIG="$HOME/.t3-iphone-gateway.json" pnpm exec vp run start:desktop
-```
-
-1. Wait for the desktop's SSH environments to connect.
-2. In the fork's iPhone app, open **Settings → Environments → Add environment** and scan the QR code. Allow local network access and connect.
-3. Check that the expected hosts appear. Open a thread on two different SSH hosts to confirm routing.
-
-The desktop must stay running. Each SSH host issues the phone its own session. The desktop keeps its SSH keys and session tokens. Discovery runs again on client startup and network recovery while at least one gateway route is enabled. Existing independent connections are preserved. An unavailable host can be skipped even if pairing succeeds for others. Reopen the app to discover it after it connects. Scanning again explicitly pairs the gateway routes again and can issue new sessions.
-
-This gateway covers active desktop SSH forwards. It does not mirror direct, T3 Connect, or container connections. Removing a forward stops new connections through it. Saved entries can remain visible offline. For a lost phone, stop the gateway, remove the device from the tailnet and revoke the phone's sessions under **Sharing & access** on each remote. Restarting desktop without the configuration variable disables the listener. Rotating the QR code alone does not revoke existing sessions.
+Restart the source desktop without the configuration variable to disable the gateway. To remove one device, remove its entry from the file’s `clients` array and restart with the edited file. For a lost device, remove it from Tailscale and revoke its sessions under **Sharing & access** on each host. Rotating a pairing key alone leaves existing sessions valid.

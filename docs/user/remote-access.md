@@ -114,7 +114,7 @@ Build the desktop and web client and the host server bundle from the same checko
 
 ## Desktop-managed SSH
 
-For a single iPhone pairing across active SSH forwards in this fork, see [Desktop gateway](./desktop-gateway.md).
+To pair a second desktop or iPhone with the connected environments in this fork, see [Desktop gateway](./desktop-gateway.md).
 
 In the desktop app, open **Settings → Environments → Add environment → SSH** and enter a host or SSH alias (e.g. `user@example.com`). T3 Code downloads its runtime to `~/.t3/runtime` on the Linux or Apple Silicon macOS host, starts or reuses a server, and manages port forwarding automatically.
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { bootstrapRemoteBearerSession } from "../authorization/remote.ts";
 import { layerRemoteHttpClient } from "../rpc/http.ts";
 import { gatewayAddress, gatewayTarget, listGateway, pairGateway } from "./desktopGateway.ts";

@@ -1,64 +1,65 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Preserve raw HTTP upgrade bytes and socket backpressure.
 import * as NodeHttp from "node:http";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Relay TLS upgrades without terminating the upstream protocol.
+import * as NodeHttps from "node:https";
 import * as NodeNet from "node:net";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Compare the gateway credential in constant time.
 import * as NodeCrypto from "node:crypto";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Node passes Duplex sockets to the upgrade event.
 import type * as NodeStream from "node:stream";
 export interface Forward {
-  readonly localPort: number;
+  readonly id: string;
+  readonly origin: URL;
+  readonly pair: () => Promise<string | null>;
 }
 
-export function validGateway(host: string, phone: string, secret: string) {
+export function validGateway(host: string, client: string, secret: string) {
   const tail = (ip: string) =>
     NodeNet.isIPv4(ip) && ip.startsWith("100.") && (Number(ip.split(".")[1]) & 192) === 64;
-  return tail(host) && tail(phone) && phone !== host && /^[a-f0-9]{64}$/.test(secret);
+  return tail(host) && tail(client) && client !== host && /^[a-f0-9]{64}$/.test(secret);
 }
 
-// No desktop credentials cross this boundary. Each remote T3 server authenticates its own
-// HTTP requests and socket upgrades. Only discovery and issuing a new code use the gateway key.
-export function createDesktopGateway<T extends Forward>(options: {
-  phone: string;
-  secret: string;
-  active: () => readonly T[];
-  identify: (entry: T) => Promise<string>;
-  pair: (entry: T) => Promise<string | null>;
+// Routes come only from the authenticated local renderer. A downstream device can
+// select an environment id, never the upstream address or a desktop session token.
+export function gatewayOrigin(base: string) {
+  const url = URL.parse(base);
+  if (
+    !url ||
+    !["http:", "https:"].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    url.pathname !== "/" ||
+    url.search ||
+    url.hash
+  )
+    return null;
+  return url;
+}
+
+function transport(origin: URL) {
+  return origin.protocol === "https:" ? NodeHttps : NodeHttp;
+}
+
+export function createDesktopGateway(options: {
+  clients: ReadonlyMap<string, string>;
+  active: () => readonly Forward[];
 }) {
-  const ids = new WeakMap<T, string>();
   const sockets = new Set<NodeStream.Duplex>();
-  // A cold phone reconnect can ask for dozens of routes at once.
-  const pending = new WeakMap<T, Promise<string>>();
-  const identify = async (entry: T) => {
-    const known = ids.get(entry);
-    if (known) return known;
-    let probe = pending.get(entry);
-    if (!probe) {
-      probe = options.identify(entry).finally(() => pending.delete(entry));
-      pending.set(entry, probe);
-    }
-    const id = await probe;
-    if (typeof id !== "string" || !/^[\w-]{1,128}$/.test(id)) return;
-    ids.set(entry, id);
-    return id;
-  };
-  const find = async (id: string) => {
-    let match = options.active().find((entry) => ids.get(entry) === id);
-    if (!match) {
-      await Promise.allSettled(options.active().map(identify));
-      match = options.active().find((entry) => ids.get(entry) === id);
-    }
-    return match;
-  };
+  const find = (id: string) => options.active().find((entry) => entry.id === id);
   function allowed(req: NodeHttp.IncomingMessage) {
+    const origin = req.headers.origin;
     return (
-      req.socket.remoteAddress === options.phone &&
-      !req.headers["sec-fetch-site"] &&
-      (!req.headers.origin || req.headers.origin === "http://" + req.headers.host)
+      options.clients.has(req.socket.remoteAddress ?? "") &&
+      (origin === "t3code://app" ||
+        origin === "t3code-dev://app" ||
+        (!req.headers["sec-fetch-site"] && (!origin || origin === "http://" + req.headers.host)))
     );
   }
   const authorized = (req: NodeHttp.IncomingMessage) => {
+    const secret = options.clients.get(req.socket.remoteAddress ?? "");
+    if (!secret) return false;
     const value = Buffer.from(req.headers.authorization ?? "");
-    const expected = Buffer.from("Bearer gateway-" + options.secret);
+    const expected = Buffer.from("Bearer gateway-" + secret);
     return value.length === expected.length && NodeCrypto.timingSafeEqual(value, expected);
   };
   const route = /^\/desktop\/([\w-]{1,128})(\/.*)$/;
@@ -69,38 +70,49 @@ export function createDesktopGateway<T extends Forward>(options: {
     };
     const handle = async () => {
       if (!allowed(req)) return fail(403);
+      // Electron removes its synthetic Origin from native requests. Never reflect a web origin.
+      res.setHeader(
+        "Access-Control-Allow-Origin",
+        req.headers.origin === "t3code-dev://app" ? "t3code-dev://app" : "t3code://app",
+      );
+      res.setHeader("Access-Control-Expose-Headers", "etag, content-range");
+      res.setHeader("Access-Control-Allow-Credentials", "true");
+      if (req.method === "OPTIONS") {
+        res.setHeader(
+          "Access-Control-Allow-Methods",
+          "GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS",
+        );
+        res.setHeader(
+          "Access-Control-Allow-Headers",
+          "authorization, b3, traceparent, content-type, content-encoding, range, if-none-match, if-modified-since, x-t3-orchestration-protocol",
+        );
+        res.writeHead(204).end();
+        return;
+      }
       const path = req.url ?? "";
       if (path === "/desktop" || /^\/desktop\/[\w-]+\/pair$/.test(path)) {
         if (req.method !== "POST" || !authorized(req)) return fail(403);
         res.setHeader("Cache-Control", "no-store");
         res.setHeader("Content-Type", "application/json");
         if (path === "/desktop") {
-          const results = await Promise.allSettled(options.active().map(identify));
-          res.end(
-            JSON.stringify([
-              ...new Set(
-                results.flatMap((r) => (r.status === "fulfilled" && r.value ? [r.value] : [])),
-              ),
-            ]),
-          );
+          res.end(JSON.stringify(options.active().map((entry) => entry.id)));
           return;
         }
-        const entry = await find(path.split("/")[2]!);
+        const entry = find(path.split("/")[2]!);
         if (!entry) return fail(404);
-        const credential = await options.pair(entry);
-        if (!credential || !options.active().includes(entry)) return fail(503);
+        const credential = await entry.pair();
+        if (!credential || find(entry.id)?.origin.href !== entry.origin.href) return fail(503);
         res.end(JSON.stringify(credential));
         return;
       }
       const match = route.exec(path);
       if (!match || !/^\/(?:api\/|oauth\/token$|\.well-known\/t3\/environment$)/.test(match[2]!))
         return fail(404);
-      const entry = await find(match[1]!);
+      const entry = find(match[1]!);
       if (!entry) return fail(503);
-      const upstream = NodeHttp.request(
+      const upstream = transport(entry.origin).request(
+        entry.origin,
         {
-          host: "127.0.0.1",
-          port: entry.localPort,
           method: req.method,
           path: match[2]!,
           headers: forwardHeaders(req, false),
@@ -109,6 +121,8 @@ export function createDesktopGateway<T extends Forward>(options: {
         (reply) => {
           delete reply.headers["set-cookie"];
           delete reply.headers.location;
+          delete reply.headers["access-control-allow-origin"];
+          delete reply.headers["access-control-allow-credentials"];
           res.writeHead(reply.statusCode ?? 502, reply.headers);
           reply.on("error", () => res.destroy()).pipe(res);
         },
@@ -135,40 +149,39 @@ export function createDesktopGateway<T extends Forward>(options: {
       return;
     }
     socket.on("error", () => socket.destroy());
-    void find(match[1]!)
-      .then((entry) => {
-        if (!entry || socket.destroyed) return socket.destroy();
-        const upstream = NodeHttp.request({
-          host: "127.0.0.1",
-          port: entry.localPort,
-          path: match[2]!,
-          headers: forwardHeaders(req, true),
-          agent: false,
-        });
-        socket.on("close", () => upstream.destroy());
-        upstream.on("error", () => socket.destroy());
-        upstream.on("response", (reply) => {
-          reply.destroy();
-          socket.destroy();
-        });
-        upstream.on("upgrade", (reply, peer, pending) => {
-          peer.on("error", () => socket.destroy());
-          peer.on("close", () => socket.destroy());
-          socket.on("close", () => peer.destroy());
-          socket.write("HTTP/1.1 101 Switching Protocols\r\n");
-          for (const [key, value] of Object.entries(reply.headers)) {
-            if (/^(connection|upgrade|sec-websocket-.*)$/i.test(key))
-              socket.write(key + ": " + value + "\r\n");
-          }
-          socket.write("\r\n");
-          if (pending.length) socket.write(pending);
-          if (head.length) peer.write(head);
-          socket.pipe(peer);
-          peer.pipe(socket);
-        });
-        upstream.end();
-      })
-      .catch(() => socket.destroy());
+    const entry = find(match[1]!);
+    try {
+      if (!entry || socket.destroyed) return socket.destroy();
+      const upstream = transport(entry.origin).request(entry.origin, {
+        path: match[2]!,
+        headers: forwardHeaders(req, true),
+        agent: false,
+      });
+      socket.on("close", () => upstream.destroy());
+      upstream.on("error", () => socket.destroy());
+      upstream.on("response", (reply) => {
+        reply.destroy();
+        socket.destroy();
+      });
+      upstream.on("upgrade", (reply, peer, pending) => {
+        peer.on("error", () => socket.destroy());
+        peer.on("close", () => socket.destroy());
+        socket.on("close", () => peer.destroy());
+        socket.write("HTTP/1.1 101 Switching Protocols\r\n");
+        for (const [key, value] of Object.entries(reply.headers)) {
+          if (/^(connection|upgrade|sec-websocket-.*)$/i.test(key))
+            socket.write(key + ": " + value + "\r\n");
+        }
+        socket.write("\r\n");
+        if (pending.length) socket.write(pending);
+        if (head.length) peer.write(head);
+        socket.pipe(peer);
+        peer.pipe(socket);
+      });
+      upstream.end();
+    } catch {
+      socket.destroy();
+    }
   });
   return {
     server,
@@ -184,7 +197,7 @@ function forwardHeaders(req: NodeHttp.IncomingMessage, upgrade: boolean) {
   for (const [key, value] of Object.entries(req.headers)) {
     if (
       typeof value === "string" &&
-      /^(authorization|accept|content-type|content-length|range|if-none-match|user-agent|sec-websocket-.*)$/i.test(
+      /^(authorization|accept|content-type|content-encoding|content-length|range|if-none-match|if-modified-since|x-t3-orchestration-protocol|user-agent|sec-websocket-.*)$/i.test(
         key,
       )
     )

@@ -1,7 +1,7 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Test the actual HTTP and WebSocket wire protocol.
 import * as NodeHttp from "node:http";
 import { describe, expect, it } from "vite-plus/test";
-import { createDesktopGateway, validGateway } from "./DesktopGateway.ts";
+import { createDesktopGateway, validGateway, gatewayOrigin } from "./DesktopGateway.ts";
 
 async function listen(server: NodeHttp.Server) {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -19,6 +19,12 @@ describe("Desktop gateway", () => {
     expect(validGateway("100.64.0.1", "100.64.0.1", secret)).toBe(false);
     expect(validGateway("100.64.0.1", "100.64.0.2", "short")).toBe(false);
   });
+  it("accepts direct HTTP and HTTPS endpoints and excludes nested gateways and credentials", () => {
+    expect(gatewayOrigin("https://host.example/")?.protocol).toBe("https:");
+    expect(gatewayOrigin("http://127.0.0.1:1234/desktop/one/")).toBeNull();
+    expect(gatewayOrigin("http://user:pass@host/")).toBeNull();
+    expect(gatewayOrigin("file:///")).toBeNull();
+  });
   it("discovers only active forwards, protects pairing and relays both protocols", async () => {
     const host = NodeHttp.createServer((req, res) =>
       res.end(req.url + " " + req.headers.authorization),
@@ -30,22 +36,30 @@ describe("Desktop gateway", () => {
       );
     });
     const localPort = await listen(host);
-    const active = [
-      { id: "one", localPort },
-      { id: "two", localPort },
-    ];
+    const active = ["one", "two"].map((id) => ({
+      id,
+      origin: new URL("http://127.0.0.1:" + localPort),
+      pair: async () => "pair-" + id,
+    }));
     const gateway = createDesktopGateway({
-      phone: "127.0.0.1",
-      secret,
+      clients: new Map([
+        ["127.0.0.1", secret],
+        ["127.0.0.2", "b".repeat(64)],
+      ]),
       active: () => active,
-      identify: async (entry) => entry.id,
-      pair: async (entry) => "pair-" + entry.id,
     });
     const port = await listen(gateway.server);
-    const send = (path: string, token: string, method = "POST") =>
+    const send = (path: string, token: string, method = "POST", localAddress = "127.0.0.1") =>
       new Promise<string>((resolve, reject) => {
         const req = NodeHttp.request(
-          { host: "127.0.0.1", port, path, method, headers: { authorization: "Bearer " + token } },
+          {
+            host: "127.0.0.1",
+            port,
+            path,
+            method,
+            localAddress,
+            headers: { authorization: "Bearer " + token },
+          },
           (res) => {
             let body = "";
             res.on("data", (chunk) => {
@@ -58,6 +72,12 @@ describe("Desktop gateway", () => {
         req.end();
       });
     try {
+      expect(await send("/desktop", "gateway-" + secret, "POST", "127.0.0.2")).toBe("403 ");
+      expect(await send("/desktop", "gateway-" + "b".repeat(64), "POST", "127.0.0.2")).toBe(
+        '200 ["one","two"]',
+      );
+      expect(await send("/desktop", "gateway-" + secret, "POST", "127.0.0.3")).toBe("403 ");
+      expect(await send("/desktop", "", "OPTIONS")).toBe("204 ");
       expect(await send("/desktop", "wrong")).toBe("403 ");
       expect(await send("/desktop", "gateway-" + secret)).toBe('200 ["one","two"]');
       expect(await send("/desktop/two/pair", "wrong")).toBe("403 ");

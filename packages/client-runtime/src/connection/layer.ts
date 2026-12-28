@@ -216,7 +216,14 @@ export function layerWithOptions(options: ConnectionLayerOptions) {
       const platformSource = yield* PlatformConnectionSource.PlatformConnectionSource;
       yield* watchDiscoveredCompatibility().pipe(Effect.forkScoped);
       yield* registry.start;
-      yield* SubscriptionRef.changes(registry.networkStatus).pipe(
+      // New hosts can come online long after this client connects to the desktop.
+      yield* Stream.merge(
+        SubscriptionRef.changes(registry.networkStatus),
+        Stream.tick("1 minute").pipe(
+          Stream.drop(1),
+          Stream.mapEffect(() => SubscriptionRef.get(registry.networkStatus)),
+        ),
+      ).pipe(
         Stream.runForEach((status) =>
           status === "offline" ? Effect.void : ConnectionOnboarding.refreshDesktopGateways,
         ),
