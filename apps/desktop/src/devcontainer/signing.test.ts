@@ -81,7 +81,16 @@ it.skipIf(NodeProcess.platform !== "linux")(
       await NodeFSP.writeFile(stale, "[commit]\n gpgsign = true\n");
       await exec("sh", ["-ec", signingEnvironment(false)], { env });
       await expect(NodeFSP.stat(stale)).rejects.toMatchObject({ code: "ENOENT" });
-      const managed = setup + 'echo $$ > "$HOME/.t3/ssh-launch/devcontainer/pid"\nexec "$@"';
+      const recordPid = 'echo $$ > "$HOME/.t3/ssh-launch/devcontainer/pid"\nexec "$@"';
+      await expect(
+        exec("sh", ["-ec", recordPid, "sh", ...prepareSigningArgs], { env }),
+      ).rejects.toMatchObject({
+        stderr: expect.stringMatching(
+          /^This T3 server started without Git signing support.*Restart the devcontainer.*reconnect in T3 Desktop.*enable Git signing again.*new terminal/,
+        ),
+      });
+      await expect(NodeFSP.stat(stale)).rejects.toMatchObject({ code: "ENOENT" });
+      const managed = setup + recordPid;
       const git = (command: string) =>
         exec("sh", ["-ec", setup + "git " + command], { cwd: guest, env });
       await git("init -q");

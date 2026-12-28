@@ -122,14 +122,16 @@ const broker = String.raw`
 use strict; use IO::Socket::UNIX; use IO::Select; use MIME::Base64; use File::Temp qw(tempfile);
 $|=1; $SIG{PIPE}="IGNORE"; umask 0077;
 my $dir="$ENV{HOME}/.t3/ssh-launch/devcontainer";
-chdir $dir or die;
+my $unavailable="Cannot verify the T3 server. Restart the devcontainer, reconnect in T3 Desktop, and try Git signing again.\n";
+chdir $dir or die $unavailable;
 if ($ARGV[1]) {
-  open my $pidfile,"<","pid" or die;
+  open my $pidfile,"<","pid" or die $unavailable;
   chomp(my $pid=<$pidfile>);
-  die unless $pid =~ /^\d+$/;
-  open my $env,"<","/proc/$pid/environ" or die;
+  die $unavailable unless $pid =~ /^\d+$/;
+  open my $env,"<","/proc/$pid/environ" or die $unavailable;
   local $/="\0";
-  die unless grep { /^GIT_CONFIG_VALUE_\d+=\Q$dir\E\/signing\.config\x00$/ } <$env>;
+  die "This T3 server started without Git signing support. Restart the devcontainer, reconnect in T3 Desktop, then enable Git signing again and open a new terminal.\n"
+    unless grep { /^GIT_CONFIG_VALUE_\d+=\Q$dir\E\/signing\.config\x00$/ } <$env>;
 }
 # Normal termination and stalled clients must run the inode-guarded END cleanup.
 $SIG{TERM}=$SIG{HUP}=$SIG{ALRM}=sub { exit 0 };
