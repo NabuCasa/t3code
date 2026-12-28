@@ -31,6 +31,33 @@ it.skipIf(NodeProcess.platform !== "linux")(
         "[user]\nname = Example\nemail = test@example.org\nsigningKey = " + pub + "\n",
       );
       const identity = await signingIdentity();
+      // Docker may deliver the handshake and first request in one stdout chunk.
+      const echo = NodeChildProcess.spawn("cat");
+      const signing = startSigner(echo, identity, () => {});
+      try {
+        const hash = "a".repeat(40);
+        const actor = "Example <test@example.org> 1700000000 +0000";
+        const commit =
+          `tree ${hash}\n` +
+          `parent ${hash}\n`.repeat(200) +
+          `author ${actor}\ncommitter ${actor}\n\nmerge\n`;
+        const response = new Promise<string>((resolve) => {
+          echo.stdin.once("finish", () => resolve(""));
+          vi.spyOn(echo.stdin, "write").mockImplementation((chunk) => {
+            resolve(Buffer.from(String(chunk), "base64").toString());
+            return true;
+          });
+        });
+        echo.stdout.emit(
+          "data",
+          Buffer.from("ready\n" + Buffer.from(commit).toString("base64") + "\n"),
+        );
+        stop = await signing;
+        expect(await response).toContain("BEGIN SSH SIGNATURE");
+      } finally {
+        stop?.();
+        echo.kill();
+      }
       const [cmd, ...args] = signerArgs(identity);
       const env = {
         HOME: guest,

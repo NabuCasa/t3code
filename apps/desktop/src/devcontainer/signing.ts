@@ -49,16 +49,16 @@ type Identity = Awaited<ReturnType<typeof signingIdentity>>;
 // This is a Git signing endpoint. Every process in the container can submit
 // commits or annotated tags, but it cannot send SSH-agent protocol messages.
 async function sign(data: Buffer, identity: Identity, signal: AbortSignal) {
-  const header = data.subarray(0, 8192).toString("utf8").split("\n");
-  const first = header[0] ?? "";
+  const end = data.indexOf("\n\n");
+  const header = data.toString("utf8", 0, end < 0 ? data.length : end);
+  const first = header.split("\n", 1)[0] ?? "";
   const role = /^tree (?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(first)
     ? "committer"
     : /^object (?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(first)
       ? "tagger"
       : null;
-  const actor = header
-    .slice(0, header.indexOf("") < 0 ? header.length : header.indexOf(""))
-    .find((l) => l.startsWith(role + " "));
+  const start = header.indexOf("\n" + role + " ");
+  const actor = start < 0 ? undefined : header.slice(start + 1).split("\n", 1)[0];
   const prefix = role + " " + identity.name + " <" + identity.email + "> ";
   if (
     !role ||
@@ -195,15 +195,16 @@ export function startSigner(
       if (signal.aborted) return;
       frame += chunk.toString("ascii");
       if (busy || frame.length > 5600000) return fail();
-      if (!frame.endsWith("\n")) return;
       if (!ready) {
-        if (frame !== "ready\n") return fail();
+        const handshake = "ready\n";
+        if (frame.length < handshake.length) return;
+        if (!frame.startsWith(handshake)) return fail();
         ready = true;
-        frame = "";
+        frame = frame.slice(handshake.length);
         NodeTimers.clearTimeout(timer);
         resolve(stop);
-        return;
       }
+      if (!frame.endsWith("\n")) return;
       const data = Buffer.from(frame, "base64");
       frame = "";
       if (data.length > limit) return fail();
