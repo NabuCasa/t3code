@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Desktop owns the OpenSSH subprocess and Docker stdio.
+import * as NodeBuffer from "node:buffer";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
@@ -50,7 +51,7 @@ type Identity = Awaited<ReturnType<typeof signingIdentity>>;
 // commits or annotated tags, but it cannot send SSH-agent protocol messages.
 export function validSigningObject(data: Buffer, identity: Identity) {
   const end = data.indexOf("\n\n");
-  if (end < 0 || data.includes(0)) return false;
+  if (end < 0 || data.includes(0) || !NodeBuffer.isUtf8(data.subarray(0, end))) return false;
   const header = data.toString("utf8", 0, end);
   let offset = 0;
   function next() {
@@ -192,6 +193,7 @@ export function startSigner(
   child: NodeChildProcess.ChildProcess,
   identity: Identity,
   disconnected: () => void,
+  approval?: AbortSignal,
 ) {
   const controller = new AbortController();
   const { signal } = controller;
@@ -200,10 +202,15 @@ export function startSigner(
     const timer = NodeTimers.setTimeout(fail, 10000);
     function stop() {
       if (signal.aborted) return;
+      approval?.removeEventListener("abort", revoke);
       controller.abort();
       NodeTimers.clearTimeout(timer);
       child.stdin?.end();
       child.kill();
+    }
+    function revoke() {
+      stop();
+      reject(new Error("Git signing cancelled."));
     }
     function fail() {
       if (signal.aborted) return;
@@ -217,6 +224,8 @@ export function startSigner(
     }
     child.once("error", fail).once("close", fail);
     child.stdin?.on("error", fail);
+    if (approval?.aborted) return revoke();
+    approval?.addEventListener("abort", revoke, { once: true });
     let ready = false;
     let frame = "";
     let busy = false;
@@ -268,6 +277,7 @@ export function shareSigning(
   id: string,
   user: string,
   identity: Identity,
+  approval: AbortSignal,
   disconnected: () => void,
 ) {
   return startSigner(
@@ -280,5 +290,6 @@ export function shareSigning(
     ),
     identity,
     disconnected,
+    approval,
   );
 }

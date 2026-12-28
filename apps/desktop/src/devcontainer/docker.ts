@@ -409,7 +409,7 @@ interface Forward extends Listener {
   signing?: string;
   signingRetry?: NodeJS.Timeout;
   stopSigning?: () => void;
-  signingPending?: symbol;
+  signingPending?: AbortController;
   grants: readonly DesktopGrant[];
   stateDir: string;
   preferred: NonNullable<Route["apps"]>;
@@ -892,7 +892,9 @@ export function isSavedDevcontainer(id: string) {
 
 const signingChanges = new WeakMap<object, symbol>();
 function stopSigning(f: Forward) {
+  const pending = f.signingPending;
   delete f.signingPending;
+  pending?.abort();
   if (f.signingRetry) clearTimeout(f.signingRetry);
   delete f.signingRetry;
   f.stopSigning?.();
@@ -925,7 +927,7 @@ function removeSigning(id: string) {
 async function connectSigning(f: Forward) {
   const pin = f.signing;
   if (!pin || f.sandbox || !f.saved || f.stopSigning || f.signingPending) return;
-  const pending = Symbol();
+  const pending = new AbortController();
   f.signingPending = pending;
   const valid = () => forwards.get(f.id) === f && f.signingPending === pending && f.signing === pin;
   try {
@@ -937,7 +939,7 @@ async function connectSigning(f: Forward) {
     if (!target?.running || !valid()) throw new Error("Devcontainer unavailable.");
     await writeSigning(f.id, async () => {
       if (!valid()) return;
-      const stop = await shareSigning(f.id, target.user, identity, () => {
+      const stop = await shareSigning(f.id, target.user, identity, pending.signal, () => {
         if (valid()) {
           delete f.stopSigning;
           delete f.signingPending;

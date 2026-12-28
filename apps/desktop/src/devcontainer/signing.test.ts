@@ -156,3 +156,33 @@ it("rejects incomplete Git objects before signing", () => {
     expect(validSigningObject(Buffer.from(object), identity)).toBe(false);
   }
 });
+
+it("cancels a partial broker handshake without retrying or processing late data", async () => {
+  const identity = { name: "Test", email: "test@example.org", key: "", pin: "" };
+  const child = NodeChildProcess.spawn(NodeProcess.execPath, ["-e", "process.stdin.resume()"]);
+  const approval = new AbortController();
+  const disconnected = vi.fn();
+  const write = vi.spyOn(child.stdin, "write");
+  try {
+    const ready = startSigner(child, identity, disconnected, approval.signal);
+    child.stdout.emit("data", Buffer.from("rea"));
+    approval.abort();
+    child.stdout.emit("data", Buffer.from("dy\nYWJj\n"));
+    await expect(ready).rejects.toThrow("cancelled");
+    expect(child.killed).toBe(true);
+    expect(write).not.toHaveBeenCalled();
+    expect(disconnected).not.toHaveBeenCalled();
+  } finally {
+    child.kill();
+  }
+});
+
+it("requires the pinned tagger identity without lossy UTF-8 decoding", () => {
+  const identity = { name: "A\uFFFD", email: "test@example.org", key: "", pin: "" };
+  const header = `object ${"a".repeat(40)}\ntype commit\ntag release\ntagger A`;
+  const suffix = " <test@example.org> 1700000000 +0000\n\nrelease";
+  expect(validSigningObject(Buffer.from(header + "\uFFFD" + suffix), identity)).toBe(true);
+  expect(validSigningObject(Buffer.from(header + "B" + suffix), identity)).toBe(false);
+  const malformed = Buffer.concat([Buffer.from(header), Buffer.from([255]), Buffer.from(suffix)]);
+  expect(validSigningObject(malformed, identity)).toBe(false);
+});
