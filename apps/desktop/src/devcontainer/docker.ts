@@ -4,6 +4,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeProcess from "node:process";
 import * as NodePath from "node:path";
 import {
+  installSigningArgs,
   prepareSigningArgs,
   clearSigning,
   shareSigning,
@@ -952,6 +953,9 @@ async function connectSigning(f: Forward) {
     const target = row && parseContainer(row);
     if (!target?.running || !valid()) throw new Error("Devcontainer unavailable.");
     await writeSigning(f.id, async () => {
+      if (!valid()) return;
+      // Keep the write queued through guest completion even if approval is revoked.
+      await Runtime.execute(target, installSigningArgs(identity), "");
       if (!valid()) return;
       const stop = await shareSigning(f.id, target.user, identity, pending.signal, () => {
         if (valid()) {

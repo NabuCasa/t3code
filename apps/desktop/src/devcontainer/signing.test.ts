@@ -10,6 +10,7 @@ import { prepareGithub } from "./github.ts";
 import {
   prepareSigningArgs,
   signingIdentity,
+  installSigningArgs,
   signerArgs,
   signingEnvironment,
   startSigner,
@@ -66,7 +67,7 @@ it.skipIf(NodeProcess.platform !== "linux")(
         stop?.();
         echo.kill();
       }
-      const [cmd, ...args] = signerArgs(identity);
+
       const env = {
         HOME: guest,
         PATH: NodeProcess.env.PATH,
@@ -101,8 +102,9 @@ it.skipIf(NodeProcess.platform !== "linux")(
       const local = "-c user.name=Guest -c user.email=guest@example.org ";
       await expect(git(local + "commit --allow-empty -m pending")).rejects.toThrow();
       await expect(git(local + "tag -m pending pending")).rejects.toThrow();
+      await exec("sh", ["-ec", managed, "sh", ...installSigningArgs(identity)], { env });
       const launch = () =>
-        NodeChildProcess.spawn("sh", ["-ec", managed, "sh", cmd!, ...args, "managed"], { env });
+        NodeChildProcess.spawn("sh", ["-ec", managed, "sh", ...signerArgs], { env });
       const broker = launch();
       stop = await startSigner(broker, identity, () => {});
       expect((await git("config --get credential.https://github.com.helper")).stdout).toContain(
@@ -134,6 +136,14 @@ it.skipIf(NodeProcess.platform !== "linux")(
       await expect(git(local + "tag -m disconnected offline")).rejects.toThrow();
       await exec("sh", ["-ec", signingEnvironment(false)], { env });
       await expect(NodeFSP.stat(stale)).rejects.toMatchObject({ code: "ENOENT" });
+      // Simulate an already dispatched docker exec reaching the guest after cleanup.
+      await expect(
+        exec("sh", ["-ec", managed, "sh", ...signerArgs], { env, timeout: 3000 }),
+      ).rejects.toMatchObject({ stderr: "Git signing is not configured.\n" });
+      await expect(NodeFSP.stat(stale)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(
+        NodeFSP.stat(guest + "/.t3/ssh-launch/devcontainer/git-sign"),
+      ).rejects.toMatchObject({ code: "ENOENT" });
       await git(local + "commit --allow-empty -m unsigned");
       await git(local + "tag -m unsigned offline");
       await expect(git("commit -S --allow-empty -m revoked")).rejects.toThrow();

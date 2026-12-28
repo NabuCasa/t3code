@@ -152,11 +152,9 @@ if (($ARGV[1] || "") eq "prepare") {
   install($config, "[commit]\n gpgsign = true\n[tag]\n gpgsign = true\n[gpg]\n format = ssh\n[gpg \"ssh\"]\n program = /bin/false\n",0600);
   exit 0;
 }
-unlink $socket if -S $socket;
-my $server=IO::Socket::UNIX->new(Local=>$socket,Listen=>4) or die;
-my $inode=(stat $socket)[1];
-# A lost connection must leave Git requiring signatures until explicit revocation.
-END { if ($inode && ((stat $socket)[1]||0)==$inode) { unlink $socket; } }
+# Only the synchronous installer writes defaults. A delayed Docker broker
+# can outlive cancellation on the desktop and must never recreate them.
+if ($ARGV[1] eq "install") {
 install($helper,<<'SIGN',0700);
 #!/usr/bin/perl
 use strict; use IO::Socket::UNIX; use MIME::Base64; use FindBin;
@@ -174,6 +172,14 @@ open my $out,">","$file.sig" or die;
 print $out decode_base64($reply);
 SIGN
 install($config,decode_base64($ARGV[0]),0600);
+exit 0;
+}
+die "Git signing is not configured.\n" unless -f $config && -x $helper;
+unlink $socket if -S $socket;
+my $server=IO::Socket::UNIX->new(Local=>$socket,Listen=>4) or die;
+my $inode=(stat $socket)[1];
+# A lost connection must leave Git requiring signatures until explicit revocation.
+END { if ($inode && ((stat $socket)[1]||0)==$inode) { unlink $socket; } }
 my $sel=IO::Select->new(\*STDIN,$server);
 print "ready\n";
 while(1) {
@@ -267,7 +273,9 @@ export function startSigner(
 
 export const prepareSigningArgs = ["perl", "-e", remoteHome + broker, "", "prepare"];
 
-export function signerArgs(identity: Identity) {
+export const signerArgs = ["perl", "-e", remoteHome + broker, "", "managed"];
+
+export function installSigningArgs(identity: Identity) {
   const config = `[user]
  name = ${JSON.stringify(identity.name)}
  email = ${JSON.stringify(identity.email)}
@@ -281,7 +289,7 @@ export function signerArgs(identity: Identity) {
 [tag]
  gpgsign = true
 `;
-  return ["perl", "-e", remoteHome + broker, Buffer.from(config).toString("base64")];
+  return ["perl", "-e", remoteHome + broker, Buffer.from(config).toString("base64"), "install"];
 }
 export function shareSigning(
   id: string,
@@ -291,13 +299,9 @@ export function shareSigning(
   disconnected: () => void,
 ) {
   return startSigner(
-    NodeChildProcess.spawn(
-      "docker",
-      ["exec", "-i", "-u", user, "-w", "/", id, ...signerArgs(identity), "managed"],
-      {
-        stdio: ["pipe", "pipe", "ignore"],
-      },
-    ),
+    NodeChildProcess.spawn("docker", ["exec", "-i", "-u", user, "-w", "/", id, ...signerArgs], {
+      stdio: ["pipe", "pipe", "ignore"],
+    }),
     identity,
     disconnected,
     approval,
