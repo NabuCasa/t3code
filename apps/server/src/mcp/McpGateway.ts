@@ -1,12 +1,10 @@
-// Labs: agents reach the HTTP MCP servers T3 signed in to through T3's own endpoint,
+// Agents reach the HTTP MCP servers T3 signed in to through T3's own endpoint,
 // /mcp/up/<name>. Provider config holds only that URL and the session's T3 bearer; T3 adds
 // the upstream's token on the last hop (McpGatewayHttp).
-import {
-  type McpHttpTransport,
-  type ProviderInstanceId,
-  type ResolvedMcpServer,
-  type ThreadId,
-} from "@t3tools/contracts";
+import type { McpHttpTransport, ResolvedMcpServer } from "@t3tools/contracts/agentTools";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerSettings } from "@t3tools/contracts/settings";
 import type { McpProviderSessionTools } from "@t3tools/provider-core/server/mcpSession";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -15,9 +13,12 @@ import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 
 import { releaseProvider } from "./SharedMcp.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as McpClientOAuth from "./McpClientOAuth.ts";
+import { gatewayStillAllows } from "./mcpGatewayPolicy.ts";
 import type { McpThreadInvocationScope } from "./McpInvocationContext.ts";
 import { parseCredentialDestination } from "./mcpUpstreamDestination.ts";
+import { StdioRoutes, type StdioServer } from "./StdioMcp.ts";
 import { agentTools } from "./resolveAgentTools.ts";
 
 export const MCP_GATEWAY_PATH_PREFIX = "/mcp/up/";
@@ -29,12 +30,16 @@ export interface McpGatewayUpstream {
 }
 
 export type GatewayScope = {
-  readonly thread: Pick<McpThreadInvocationScope["thread"], "threadId" | "providerSessionId">;
+  readonly thread: Pick<
+    McpThreadInvocationScope["thread"],
+    "threadId" | "providerSessionId" | "providerInstanceId"
+  >;
 };
 interface ThreadBinding {
   /** The provider session credential the routed URLs were issued with. */
   readonly credentialId: string;
   readonly providerInstanceId: ProviderInstanceId;
+  readonly stdio: StdioRoutes;
   /** HTTP servers the gateway may sign in to, as configured, secrets materialized. */
   readonly candidates: ReadonlyMap<string, McpGatewayUpstream>;
   /** The subset the session was pointed at the gateway for. */
@@ -83,6 +88,11 @@ export class McpGateway extends Context.Service<
      * for pointed at the gateway. Off, or for another provider, the tools come back unchanged.
      */
     readonly route: (input: McpGatewayRouteInput) => Effect.Effect<McpProviderSessionTools>;
+    /** Command servers join once their adapter knows what environment the agent gives them. */
+    readonly stdio: (
+      threadId: ThreadId,
+      credentialId: string,
+    ) => Effect.Effect<StdioRoutes | undefined>;
     /** A server T3 itself signs in to for this thread's gateway sessions on this provider. */
     readonly signInTarget: (
       threadId: ThreadId,
@@ -101,8 +111,10 @@ export class McpGateway extends Context.Service<
     readonly routes: (threadId: ThreadId, name: string) => Effect.Effect<boolean>;
     readonly forgetThread: (threadId: ThreadId) => Effect.Effect<void>;
     readonly revokeCredential: (credentialId: string) => Effect.Effect<void>;
-    /** Ends every open relay so the next request is checked against current settings. */
-    readonly policyChanged: Effect.Effect<void>;
+    /** Ends open HTTP relays and stops commands the thread can no longer use. */
+    readonly policyChanged: (
+      settings: ServerSettings,
+    ) => Effect.Effect<void, never, ProjectionStore.ProjectionStoreV2>;
     /** Ends open relays to one server, such as after T3 signs out of it; others keep running. */
     readonly serverChanged: (name: string) => Effect.Effect<void>;
     /** Threads whose current route offers this server, routed through T3 or not yet. */
@@ -154,6 +166,7 @@ const make = Effect.gen(function* () {
     binding: ThreadBinding,
     keepProvider = false,
   ) {
+    if (!keepProvider) binding.stdio.closeWhere(() => true);
     if (binding.shared) {
       binding.shared.abort();
       if (!keepProvider) releaseProvider(binding.credentialId);
@@ -211,32 +224,27 @@ const make = Effect.gen(function* () {
     const freshRevoked = yield* Deferred.make<void>();
     const displaced = yield* Ref.modify(bindings, (map) => {
       const previous = map.get(input.threadId);
-      const same =
-        previous !== undefined &&
-        previous.credentialId === input.credentialId &&
+      const sameSession =
+        previous?.credentialId === input.credentialId &&
         Boolean(previous.shared) === Boolean(input.shared) &&
-        previous.providerInstanceId === input.providerInstanceId &&
-        sameUpstreams(previous, candidates, routed);
-      if (same) return [undefined, map] as const;
+        previous.providerInstanceId === input.providerInstanceId;
+      if (sameSession && sameUpstreams(previous, candidates, routed))
+        return [undefined, map] as const;
       const binding: ThreadBinding = {
         credentialId: input.credentialId,
         providerInstanceId: input.providerInstanceId,
         candidates,
         routed,
+        stdio: sameSession ? previous.stdio : new StdioRoutes(),
         sessions: new Map(),
         signInRequired: new Set(),
         shared: input.shared ? new AbortController() : undefined,
         revoked: freshRevoked,
       };
-      return [previous, new Map(map).set(input.threadId, binding)] as const;
+      return [{ previous, sameSession }, new Map(map).set(input.threadId, binding)] as const;
     });
-    if (displaced !== undefined) {
-      // A changed or raced route ends the displaced binding's relays immediately.
-      // A refresh of other upstreams can keep the same provider and its stdio sessions.
-      yield* endBinding(
-        displaced,
-        input.shared === true && displaced.credentialId === input.credentialId,
-      );
+    if (displaced?.previous) {
+      yield* endBinding(displaced.previous, displaced.sameSession);
     }
     if (!input.enabled) return input.tools;
     return agentTools(servers, input.tools.disabledSkills, input.tools.disabledAgentMcpServers);
@@ -285,14 +293,35 @@ const make = Effect.gen(function* () {
     } satisfies McpGatewayRoute;
   });
 
-  const policyChanged = Effect.gen(function* () {
+  const policyChanged = Effect.fn("McpGateway.policyChanged")(function* (settings: ServerSettings) {
     const fresh = yield* Deferred.make<void>();
     const ended = yield* Ref.getAndSet(policyEpoch, fresh);
     yield* Deferred.succeed(ended, undefined);
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    for (const [threadId, { stdio }] of yield* Ref.get(bindings)) {
+      if (!stdio.size) continue;
+      const thread = yield* projections
+        .getThreadShell(threadId)
+        .pipe(Effect.orElseSucceed(() => undefined));
+      if (thread === undefined) {
+        // Stop current work. Each new request checks the projection again.
+        for (const route of stdio.values()) yield* route.reset;
+        continue;
+      }
+      const refused = (command: StdioServer) => !gatewayStillAllows(settings, thread, command);
+      stdio.closeWhere((route) => !route.shared && refused(route));
+      // Claude restarts without a route it lost. Other agents keep theirs, so only the process
+      // stops: requests are refused until the server is switched on again.
+      for (const route of stdio.values()) if (refused(route)) yield* route.reset;
+    }
   });
 
   return McpGateway.of({
     route,
+    stdio: Effect.fn("McpGateway.stdio")(function* (threadId, credentialId) {
+      const binding = (yield* Ref.get(bindings)).get(threadId);
+      return binding?.credentialId === credentialId ? binding.stdio : undefined;
+    }),
     signInTarget,
     upstream,
     sharedLifetime: Effect.fn("McpGateway.sharedLifetime")(function* (scope: GatewayScope) {

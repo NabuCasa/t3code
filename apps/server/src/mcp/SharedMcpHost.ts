@@ -1,3 +1,4 @@
+import { managedCapabilityDenial } from "@t3tools/contracts/managedPolicy";
 import { environmentReferenceNames } from "./mcpEnvironmentReferences.ts";
 import { sharedStdio } from "./SharedMcpStdio.ts";
 import * as Shared from "./SharedMcp.ts";
@@ -6,18 +7,17 @@ import { ServerConfig } from "../config.ts";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Local pipe identity and destination pins.
 import * as NodeCrypto from "node:crypto";
 import * as NodeProcess from "node:process";
-import {
-  type McpStdioTransport,
-  RuntimeMode,
-  ThreadId,
-  ProviderInstanceId,
-} from "@t3tools/contracts";
+import { type McpStdioTransport } from "@t3tools/contracts/agentTools";
+import { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Context from "effect/Context";
 import * as Option from "effect/Option";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import * as Layer from "effect/Layer";
-import { FetchHttpClient, HttpRouter } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpRouter from "effect/http/HttpRouter";
 import * as ServerSettings from "../serverSettings.ts";
 import * as McpClientOAuth from "./McpClientOAuth.ts";
 import * as McpGateway from "./McpGateway.ts";
@@ -62,7 +62,7 @@ export const makeSharedHost = Effect.gen(function* () {
       Effect.sync(() => {
         if (!bridges.size) return;
         const pins = new Map<string, string>();
-        if (config.mcpGatewayEnabled) {
+        if (!managedCapabilityDenial(settings.managedPolicy, "mcpGateway")) {
           for (const { name, transport } of resolveAgentTools(config, null).servers) {
             if (transport.type === "stdio")
               pins.set(name, destinationPin(name, stdioDestination(transport)));
@@ -75,7 +75,7 @@ export const makeSharedHost = Effect.gen(function* () {
   );
   const eligible = Effect.fnUntraced(function* (grants?: Shared.Grant[], target?: string) {
     const config = yield* settings.getSettings;
-    if (!config.mcpGatewayEnabled) return [];
+    if (managedCapabilityDenial(settings.managedPolicy, "mcpGateway")) return [];
     const result = [];
     for (const server of resolveAgentTools(config, null).servers) {
       if (
@@ -160,7 +160,11 @@ export const makeSharedHost = Effect.gen(function* () {
         const threadId = ThreadId.make(NodeCrypto.randomUUID());
         const providerSessionId = NodeCrypto.randomUUID();
         const scope = Promise.resolve(cleanup).then(() => ({
-          thread: { threadId, providerSessionId },
+          thread: {
+            threadId,
+            providerSessionId,
+            providerInstanceId: ProviderInstanceId.make("shared"),
+          },
         }));
         const binding = { scope, users: 1 };
         sessions.set(key, binding);

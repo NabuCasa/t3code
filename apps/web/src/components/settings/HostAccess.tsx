@@ -1,4 +1,8 @@
-import type { DesktopDevcontainer, DesktopGrant, DesktopGithubAccess } from "@t3tools/contracts";
+import type {
+  DesktopDevcontainer,
+  DesktopGrant,
+  DesktopGithubAccess,
+} from "@t3tools/contracts/ipc";
 import { runtimeModeConfig, runtimeModeOptions } from "../chat/runtimeModeConfig";
 import { T, useGT, useMessages } from "gt-react";
 import { useEffect, useId, useState } from "react";

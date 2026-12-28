@@ -3,11 +3,8 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeTimers from "node:timers";
 import * as NodeProcess from "node:process";
-import {
-  mcpServerVariableRecord,
-  type DesktopGrant,
-  type McpStdioTransport,
-} from "@t3tools/contracts";
+import { mcpServerVariableRecord, type McpStdioTransport } from "@t3tools/contracts/agentTools";
+import { type DesktopGrant } from "@t3tools/contracts/ipc";
 
 const empty = (status: number) => new Response(null, { status });
 const sessionHeader = "mcp-session-id";

@@ -1,5 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import type { DesktopDevcontainer, DesktopGrant } from "@t3tools/contracts";
+import type { DesktopDevcontainer, DesktopGrant } from "@t3tools/contracts/ipc";
 import { useState, type RefObject } from "react";
 import { T, useGT, useMessages } from "gt-react";
 import { requestConfirmDialog } from "~/confirmDialog";
