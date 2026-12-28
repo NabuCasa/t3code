@@ -1207,8 +1207,16 @@ export interface DesktopBridge {
   getConnectionCatalog: () => Promise<string | null>;
   setConnectionCatalog: (catalog: string, sshTunnelClaim?: string) => Promise<boolean>;
   listHostRoutes?: () => Promise<
-    readonly { id: string; host: string; github?: DesktopGithubAccess }[]
+    readonly {
+      id: string;
+      host: string;
+      github?: DesktopGithubAccess;
+      signing?: string;
+      signingActive?: boolean;
+    }[]
   >;
+  getHostSigningIdentity?: () => Promise<string>;
+  setHostSigning?: (id: string, pin: string) => Promise<boolean>;
   setHostGithub?: (id: string, enabled: DesktopGithubAccess) => Promise<boolean>;
   listHostMcp?: () => Promise<readonly DesktopGrant[]>;
   shareHostMcp?: (id: string, grants: readonly DesktopGrant[]) => Promise<boolean>;

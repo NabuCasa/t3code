@@ -8,6 +8,8 @@ import * as NodeModule from "node:module";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Match the child process stderr stream used by the relay.
 import * as NodeStream from "node:stream";
 import * as NodeNet from "node:net";
+import * as Signing from "./signing.ts";
+import { clearSigning } from "./signing.ts";
 import * as Github from "./github.ts";
 import * as Runtime from "./runtime.ts";
 import { describe, it, expect, vi } from "vite-plus/test";
@@ -16,6 +18,7 @@ import {
   finishRouteSave,
   hostRoutes,
   prepareHostMcp,
+  prepareHostSigning,
   restoreRoutes,
   closeAll,
   prepareHostGithub,
@@ -48,18 +51,7 @@ describe("devcontainer discovery", () => {
     metadata: JSON.stringify([{ remoteUser: "node" }, { remoteUser: "vscode" }]),
     mounts: [{ Source: "/projects/app", Destination: "/workspaces/app" }],
   };
-  it("shares one GitHub setup across a retry and recovery, disposing it on revocation", async () => {
-    const listener = NodeNet.createServer();
-    await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
-    const address = listener.address();
-    if (!address || typeof address === "string") throw new Error("Expected TCP listener");
-    const port = address.port;
-    await new Promise<void>((resolve) => listener.close(() => resolve()));
-    const apps = [{ remotePort: 3000, port }];
-    const saved = JSON.stringify({
-      profiles: [{ httpBaseUrl: "http://127.0.0.1:" + port }],
-      devcontainers: [{ id: row.id, port, remotePort: 3773, github: true, apps }],
-    });
+  function mockRunningContainer() {
     const childProcess = NodeProcess.getBuiltinModule("child_process");
     const docker = vi
       .spyOn(childProcess, "execFile")
@@ -79,6 +71,94 @@ describe("devcontainer discovery", () => {
         return new childProcess.ChildProcess();
       });
     NodeModule.syncBuiltinESMExports();
+    return docker;
+  }
+  it("preserves signing defaults when a replacement port fails to attach", async () => {
+    const listener = NodeNet.createServer();
+    await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
+    const address = listener.address();
+    if (!address || typeof address === "string") throw new Error("Expected TCP listener");
+    const { port } = address;
+    const raw = JSON.stringify({
+      profiles: [{ httpBaseUrl: "http://127.0.0.1:" + port }],
+      devcontainers: [{ id: row.id, port, remotePort: 3773, signing: "pin" }],
+    });
+    const docker = mockRunningContainer();
+    using _boxes = vi.spyOn(Runtime, "sandboxes").mockResolvedValue([]);
+    using _archive = vi.spyOn(Runtime, "guestArchive").mockResolvedValue("archive");
+    using _install = vi.spyOn(Runtime, "install").mockResolvedValue("launch");
+    using launch = vi.spyOn(Runtime, "execute").mockRejectedValue(new Error("launch failed"));
+    try {
+      await restoreRoutes(raw, "0.1.17", "");
+      await expect(attach(row.id, "0.1.17")).rejects.toThrow("launch failed");
+      const script = String(launch.mock.calls[0]![2]);
+      expect(script).toContain("signing.config");
+      expect(script).not.toContain(clearSigning);
+      expect(JSON.parse(withRoutes(raw)).devcontainers[0].signing).toBe("pin");
+    } finally {
+      listener.close();
+      closeAll();
+      docker.mockRestore();
+      NodeModule.syncBuiltinESMExports();
+    }
+  });
+  it("waits for recovery cleanup and installs signing defaults before saving approval", async () => {
+    const listener = NodeNet.createServer();
+    await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
+    const address = listener.address();
+    if (!address || typeof address === "string") throw new Error("Expected TCP listener");
+    const { port } = address;
+    await new Promise<void>((resolve) => listener.close(() => resolve()));
+    const raw = JSON.stringify({
+      profiles: [{ httpBaseUrl: "http://127.0.0.1:" + port }],
+      devcontainers: [{ id: row.id, port, remotePort: 3773 }],
+    });
+    const docker = mockRunningContainer();
+    const recovery = Promise.withResolvers<string>();
+    using _boxes = vi.spyOn(Runtime, "sandboxes").mockResolvedValue([]);
+    using _archive = vi.spyOn(Runtime, "guestArchive").mockResolvedValue("archive");
+    using execute = vi
+      .spyOn(Runtime, "execute")
+      .mockReturnValueOnce(recovery.promise)
+      .mockResolvedValue("");
+    using identity = vi
+      .spyOn(Signing, "signingIdentity")
+      .mockResolvedValueOnce({ name: "Test", email: "test@example.org", key: "test", pin: "pin" })
+      .mockRejectedValue(new Error("agent locked"));
+    try {
+      await restoreRoutes(raw, "0.1.17", "");
+      await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1));
+      expect(execute.mock.calls[0]![2]).toContain(clearSigning);
+      const approval = prepareHostSigning(row.id, "pin").validate();
+      await vi.waitFor(() => expect(identity).toHaveBeenCalledOnce());
+      await new Promise<void>((resolve) => NodeProcess.nextTick(resolve));
+      expect(execute).toHaveBeenCalledTimes(1);
+      recovery.resolve('{"remotePort":3773}');
+      const change = await approval;
+      expect(execute.mock.calls[1]![1]).toEqual(Signing.prepareSigningArgs);
+      expect(JSON.parse(change.catalog(raw)).devcontainers[0].signing).toBe("pin");
+      await expect(change.commit()!()).rejects.toThrow("agent locked");
+      expect(hostRoutes()[0]).toMatchObject({ signing: "pin", signingActive: false });
+    } finally {
+      recovery.resolve("");
+      closeAll();
+      docker.mockRestore();
+      NodeModule.syncBuiltinESMExports();
+    }
+  });
+  it("shares one GitHub setup across a retry and recovery, disposing it on revocation", async () => {
+    const listener = NodeNet.createServer();
+    await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
+    const address = listener.address();
+    if (!address || typeof address === "string") throw new Error("Expected TCP listener");
+    const port = address.port;
+    await new Promise<void>((resolve) => listener.close(() => resolve()));
+    const apps = [{ remotePort: 3000, port }];
+    const saved = JSON.stringify({
+      profiles: [{ httpBaseUrl: "http://127.0.0.1:" + port }],
+      devcontainers: [{ id: row.id, port, remotePort: 3773, github: true, apps }],
+    });
+    const docker = mockRunningContainer();
     using _boxes = vi.spyOn(Runtime, "sandboxes").mockResolvedValue([]);
     using _archive = vi.spyOn(Runtime, "guestArchive").mockResolvedValue("archive");
     using launch = vi.spyOn(Runtime, "execute").mockResolvedValue('{"remotePort":3773}');
@@ -579,3 +659,34 @@ it.skipIf(NodeProcess.platform !== "linux")(
     }
   },
 );
+
+it("retains a signing pin across catalog updates and revokes it when offline", async () => {
+  const listener = NodeNet.createServer();
+  await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
+  const address = listener.address();
+  if (!address || typeof address === "string") throw new Error("Expected TCP listener");
+  const { port } = address;
+  const id = "f".repeat(64);
+  const host = "http://127.0.0.1:" + port;
+  const raw = JSON.stringify({
+    profiles: [{ httpBaseUrl: host }],
+    devcontainers: [{ id, port, remotePort: 3773, signing: "pin", github: "example" }],
+  });
+  try {
+    await restoreRoutes(raw, "0.1.17", "");
+    expect(hostRoutes()).toEqual([
+      { id, host, signing: "pin", signingActive: false, github: "example" },
+    ]);
+    expect(JSON.parse(withRoutes(raw)).devcontainers[0].signing).toBe("pin");
+    const pending = prepareHostSigning(id, "");
+    const change = await pending.validate();
+    const saved = change.catalog(raw);
+    change.commit();
+    closeAll();
+    await restoreRoutes(saved, "0.1.17", "");
+    expect(hostRoutes()).toEqual([{ id, host, github: "example" }]);
+  } finally {
+    listener.close();
+    closeAll();
+  }
+});

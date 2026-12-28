@@ -3,6 +3,14 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeProcess from "node:process";
 import * as NodePath from "node:path";
+import {
+  installSigningArgs,
+  prepareSigningArgs,
+  clearSigning,
+  shareSigning,
+  signingIdentity,
+  signingEnvironment,
+} from "./signing.ts";
 import * as Runtime from "./runtime.ts";
 import { githubOwner, prepareGithub, shareGithub, verifyGithubMode } from "./github.ts";
 import * as NodeNet from "node:net";
@@ -389,6 +397,7 @@ export function prepareHostMcp(stateDir: string, id: string, grants: readonly De
   };
 }
 interface Route {
+  signing?: string;
   grants?: readonly DesktopGrant[];
   pilot?: boolean;
   sandbox?: string;
@@ -404,6 +413,11 @@ interface Listener {
   sockets: Set<NodeNet.Socket>;
 }
 interface Forward extends Listener {
+  signing?: string;
+  signingRetry?: NodeJS.Timeout;
+  stopSigning?: () => void;
+  signingPending?: AbortController;
+  preparingSigning?: symbol;
   grants: readonly DesktopGrant[];
   stateDir: string;
   preferred: NonNullable<Route["apps"]>;
@@ -434,6 +448,7 @@ function close(f: Forward) {
   if (f.retry) clearInterval(f.retry);
   if (f.githubRetry) clearTimeout(f.githubRetry);
   revokeShare(f.id);
+  stopSigning(f);
   f.stopGithub?.();
   for (const app of f.apps) stop(app);
   stop(f);
@@ -544,6 +559,7 @@ async function listen(route: Route, version: string, stateDir = "") {
     id: route.id,
     remotePort: route.remotePort,
     github: route.github ?? false,
+    ...(route.signing && !route.sandbox ? { signing: route.signing } : {}),
     version,
     saved: route.port !== 0,
     started: "",
@@ -627,6 +643,11 @@ export function finishRouteSave(raw: string, saved: boolean) {
     }
     f.saved = true;
     f.grants = unavailable.get(f.id)?.grants ?? f.grants;
+    const signing = unavailable.get(f.id)?.signing;
+    if (signing && !f.sandbox) {
+      f.signing = signing;
+      resumeSigning(f);
+    }
     unavailable.delete(f.id);
     if (f.grants.length) {
       startMcp(f);
@@ -635,14 +656,26 @@ export function finishRouteSave(raw: string, saved: boolean) {
   }
   // A failed removal leaves the previous catalog authoritative, including offline routes.
   if (saved) {
-    for (const f of forwards.values()) if (f.saved && !hasProfile(catalog, f.port)) close(f);
+    for (const f of forwards.values())
+      if (f.saved && !hasProfile(catalog, f.port)) {
+        close(f);
+        if (f.signing) void removeSigning(f.id).catch(() => undefined);
+      }
     for (const route of unavailable.values())
-      if (!hasProfile(catalog, route.port)) unavailable.delete(route.id);
+      if (!hasProfile(catalog, route.port)) {
+        unavailable.delete(route.id);
+        if (route.signing) void removeSigning(route.id).catch(() => undefined);
+      }
   }
 }
 export function withRoutes(
   raw: string,
-  change?: { id: string; grants?: readonly DesktopGrant[]; github?: DesktopGithubAccess },
+  change?: {
+    id: string;
+    grants?: readonly DesktopGrant[];
+    github?: DesktopGithubAccess;
+    signing?: string;
+  },
 ) {
   const catalog: Catalog = JSON.parse(raw);
   const routes: Route[] = [];
@@ -662,6 +695,7 @@ export function withRoutes(
     const { id, port, remotePort, github } = f;
     if (hasProfile(catalog, port)) {
       const existing = currentRoute(id)?.grants ?? [];
+      const signing = (change?.id === id ? change.signing : undefined) ?? currentRoute(id)?.signing;
       const grants = change?.id === id ? (change.grants ?? existing) : existing;
       if (change?.id === id) changed = true;
       routes.push({
@@ -669,6 +703,7 @@ export function withRoutes(
         port,
         remotePort,
         github: change?.id === id ? (change.github ?? github) : github,
+        ...(signing ? { signing } : {}),
         pilot: f.pilot,
         ...(f.sandbox ? { sandbox: f.sandbox } : {}),
         apps: f.preferred,
@@ -759,6 +794,7 @@ async function recover(f: Forward, requested?: DesktopGithubAccess) {
   await launch(f, target, requested);
   await forwardApps(f, row, f.preferred);
   if (f.saved) {
+    if (f.signing) resumeSigning(f);
     try {
       await setupGithub(f, target);
     } catch {
@@ -774,24 +810,27 @@ async function launch(f: Forward, target: DesktopDevcontainer, access = f.github
     : buildRemoteLaunchScript({ archiveVersion: f.version });
   const owner = typeof access === "string" ? access : undefined;
   if (owner && !/^[a-z0-9][a-z0-9-]{0,38}$/u.test(owner)) throw new Error("Invalid GitHub owner.");
-  const output = await Runtime.execute(
-    target,
-    // Pass the checkout name as data, even when its path contains shell syntax.
-    [
-      "sh",
-      "-s",
-      "--",
-      "devcontainer",
-      ...(target.sandbox ? [] : [NodePath.basename(target.folder) + " · Devcontainer"]),
-    ],
-    (target.sandbox
-      ? ""
-      : 'export T3CODE_ENVIRONMENT_LABEL="${T3CODE_ENVIRONMENT_LABEL:-$2}"\nset -- "$1"\n' +
-        (owner ? "export T3CODE_GITHUB_OWNER=" + owner + "\n" : "unset T3CODE_GITHUB_OWNER\n") +
-        prepareGithub) +
-      'export T3CODE_HOME="$HOME/.t3"\n' +
-      (access ? "(\n" + script + "\n)\n" + verifyGithubMode : script),
-  );
+  const execute = () =>
+    Runtime.execute(
+      target,
+      // Pass the checkout name as data, even when its path contains shell syntax.
+      [
+        "sh",
+        "-s",
+        "--",
+        "devcontainer",
+        ...(target.sandbox ? [] : [NodePath.basename(target.folder) + " · Devcontainer"]),
+      ],
+      (target.sandbox
+        ? ""
+        : 'export T3CODE_ENVIRONMENT_LABEL="${T3CODE_ENVIRONMENT_LABEL:-$2}"\nset -- "$1"\n' +
+          (owner ? "export T3CODE_GITHUB_OWNER=" + owner + "\n" : "unset T3CODE_GITHUB_OWNER\n") +
+          prepareGithub +
+          signingEnvironment(!!currentRoute(f.id)?.signing || !!f.preparingSigning)) +
+        'export T3CODE_HOME="$HOME/.t3"\n' +
+        (access ? "(\n" + script + "\n)\n" + verifyGithubMode : script),
+    );
+  const output = target.sandbox ? await execute() : await writeSigning(f.id, execute);
   const { remotePort, remoteHost } = JSON.parse(output.split("\n").at(-1) ?? "{}");
   if (!validPort(remotePort) || (remoteHost && remoteHost !== "127.0.0.1"))
     throw new Error("Expected an IPv4 loopback server in the devcontainer.");
@@ -850,12 +889,164 @@ export function hostRoutes() {
       id: f.id,
       host: "http://127.0.0.1:" + f.port,
       ...(f.github ? { github: f.github } : {}),
+      ...(f.signing
+        ? { signing: f.signing, signingActive: "stopSigning" in f && !!f.stopSigning }
+        : {}),
     }),
   );
 }
 export function isSavedDevcontainer(id: string) {
   const route = currentRoute(id);
   return !!route && !route.sandbox && (!("saved" in route) || route.saved);
+}
+
+const signingChanges = new WeakMap<object, symbol>();
+function stopSigning(f: Forward) {
+  const pending = f.signingPending;
+  delete f.signingPending;
+  pending?.abort();
+  if (f.signingRetry) clearTimeout(f.signingRetry);
+  delete f.signingRetry;
+  f.stopSigning?.();
+  delete f.stopSigning;
+}
+
+// Serialize guest file changes so an old handshake cannot reinstall revoked
+// defaults, and a delayed cleanup cannot remove a new approval.
+const signingWrites = new Map<string, Promise<unknown>>();
+async function writeSigning<T>(id: string, write: () => Promise<T>) {
+  const pending = (signingWrites.get(id) ?? Promise.resolve()).catch(() => undefined).then(write);
+  signingWrites.set(id, pending);
+  try {
+    return await pending;
+  } finally {
+    if (signingWrites.get(id) === pending) signingWrites.delete(id);
+  }
+}
+
+function removeSigning(id: string) {
+  return writeSigning(id, async () => {
+    const row = (await inspections()).find((r) => r.id === id);
+    const target = row && parseContainer(row);
+    // Offline containers are cleaned by signingEnvironment on the next launch.
+    if (
+      target?.running &&
+      !target.sandbox &&
+      !currentRoute(id)?.signing &&
+      !forwards.get(id)?.preparingSigning
+    )
+      await Runtime.execute(target, ["sh", "-ec", clearSigning], "");
+  });
+}
+
+async function connectSigning(f: Forward) {
+  const pin = f.signing;
+  if (!pin || f.sandbox || !f.saved || f.stopSigning || f.signingPending) return;
+  const pending = new AbortController();
+  f.signingPending = pending;
+  const valid = () => forwards.get(f.id) === f && f.signingPending === pending && f.signing === pin;
+  try {
+    const identity = await signingIdentity();
+    if (identity.pin !== pin)
+      throw new Error("Desktop signing identity changed. Revoke and approve again.");
+    const row = (await inspections()).find((r) => r.id === f.id);
+    const target = row && parseContainer(row);
+    if (!target?.running || !valid()) throw new Error("Devcontainer unavailable.");
+    await writeSigning(f.id, async () => {
+      if (!valid()) return;
+      // Keep the write queued through guest completion even if approval is revoked.
+      await Runtime.execute(target, installSigningArgs(identity), "");
+      if (!valid()) return;
+      const stop = await shareSigning(f.id, target.user, identity, pending.signal, () => {
+        if (valid()) {
+          delete f.stopSigning;
+          delete f.signingPending;
+          retrySigning(f);
+        }
+      });
+      if (!valid()) stop();
+      else f.stopSigning = stop;
+    });
+  } finally {
+    if (valid() && !f.stopSigning) delete f.signingPending;
+  }
+}
+function retrySigning(f: Forward) {
+  if (!f.signing || f.signingRetry || forwards.get(f.id) !== f) return;
+  // oxlint-disable-next-line effecttsgo/global-timers -- The desktop agent may still be locked at login.
+  f.signingRetry = setTimeout(() => {
+    delete f.signingRetry;
+    resumeSigning(f);
+  }, 30000).unref();
+}
+function resumeSigning(f: Forward) {
+  void connectSigning(f).catch(() => retrySigning(f));
+}
+
+export function prepareHostSigning(id: string, pin: string) {
+  const check = beginChange(id, signingChanges);
+  const route = currentRoute(id);
+  if (!route || route.sandbox) throw new Error("Devcontainer unavailable.");
+  const f = forwards.get(id);
+  if (!pin) {
+    delete route.signing;
+    if (f) {
+      delete f.signing;
+      delete f.preparingSigning;
+      stopSigning(f);
+    }
+  }
+  return {
+    async validate() {
+      const preparation = Symbol();
+      const rollback = async () => {
+        if (f?.preparingSigning !== preparation) return;
+        delete f.preparingSigning;
+        await removeSigning(id);
+      };
+      if (pin) {
+        if (!f?.saved || route.signing || (await signingIdentity()).pin !== pin)
+          throw new Error("Check the desktop identity and saved devcontainer.");
+        const row = (await inspections()).find((r) => r.id === id);
+        const target = row && parseContainer(row);
+        if (!target?.running || target.sandbox) throw new Error("Devcontainer unavailable.");
+        try {
+          await writeSigning(id, async () => {
+            check();
+            f.preparingSigning = preparation;
+            await Runtime.execute(target, prepareSigningArgs, "");
+          });
+          check();
+        } catch (error) {
+          await rollback();
+          throw error;
+        }
+      }
+      check();
+      return {
+        rollback,
+        catalog(raw: string) {
+          check();
+          return withRoutes(raw, { id, signing: pin });
+        },
+        commit() {
+          check();
+          if (!pin) return () => removeSigning(id);
+          if (!f) return undefined;
+          delete f.preparingSigning;
+          f.signing = pin;
+          return async () => {
+            try {
+              await connectSigning(f);
+            } catch (error) {
+              retrySigning(f);
+              throw error;
+            }
+          };
+        },
+      };
+    },
+  };
 }
 
 export function prepareHostGithub(

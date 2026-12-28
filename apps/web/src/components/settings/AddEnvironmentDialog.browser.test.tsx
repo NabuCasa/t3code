@@ -245,6 +245,30 @@ describe("AddEnvironmentDialog", () => {
     await expect.element(page.getByText("box/unrelated")).toBeVisible();
   });
 
+  it("revokes Git signing offline without touching GitHub", async () => {
+    const update = vi.fn(async () => true);
+    const github = vi.fn(async () => true);
+    using _bridge = stubGlobal("desktopBridge", {
+      discoverDevcontainers: async () => [],
+      listHostRoutes: async () => [
+        { id: "offline", host: "http://127.0.0.1:4000", signing: "pin", github: true },
+      ],
+      getHostSigningIdentity: async () => {
+        throw new Error("No agent");
+      },
+      setHostSigning: update,
+      setHostGithub: github,
+    });
+    await using _screen = await render(<HostAccess runtimeId="offline" />);
+    const access = page.getByRole("checkbox", {
+      name: "Sign Git commits and tags with desktop identity",
+    });
+    await expect.element(access).toBeChecked();
+    await userEvent.click(access);
+    expect(update).toHaveBeenCalledWith("offline", "");
+    expect(github).not.toHaveBeenCalled();
+  });
+
   it("can disable GitHub when Docker discovery fails", async () => {
     const update = vi.fn(async () => true);
     using _bridge = stubGlobal("desktopBridge", {

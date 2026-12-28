@@ -1,3 +1,4 @@
+import { signingIdentity } from "../../devcontainer/signing.ts";
 import {
   serializeCatalog,
   DesktopConnectionCatalogStore,
@@ -74,6 +75,7 @@ const saveAccess = Effect.fn("desktop.hostAccess.save")(function* (
   prepare: () => {
     reduction?: ((raw: string) => string) | undefined;
     validate: () => Promise<{
+      rollback?: () => Promise<void>;
       catalog: (raw: string) => string;
       commit: () => (() => Promise<void>) | undefined;
     }>;
@@ -99,6 +101,11 @@ const saveAccess = Effect.fn("desktop.hostAccess.save")(function* (
   const change = yield* Effect.tryPromise({ try: staged.validate, catch: failure });
   const start = yield* serializeCatalog(persist(change.catalog, change.commit)).pipe(
     Effect.mapError(failure),
+    Effect.onError(() =>
+      change.rollback
+        ? Effect.promise(() => change.rollback!().catch(() => undefined))
+        : Effect.void,
+    ),
   );
   if (start) yield* Effect.tryPromise({ try: start, catch: failure });
   return true;
@@ -120,6 +127,8 @@ export const listHostRoutes = DesktopIpc.makeIpcMethod({
       id: Schema.String,
       host: Schema.String,
       github: Schema.optionalKey(DesktopGithubAccessSchema),
+      signing: Schema.optionalKey(Schema.String),
+      signingActive: Schema.optionalKey(Schema.Boolean),
     }),
   ),
   handler: () => Effect.sync(Docker.hostRoutes),
@@ -129,4 +138,18 @@ export const setHostGithub = DesktopIpc.makeIpcMethod({
   payload: Schema.Struct({ id: Schema.String, enabled: DesktopGithubAccessSchema }),
   result: Schema.Boolean,
   handler: ({ id, enabled }) => saveAccess(() => Docker.prepareHostGithub(id, enabled)),
+});
+
+export const getHostSigningIdentity = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.GET_HOST_SIGNING_IDENTITY,
+  payload: Schema.Void,
+  result: Schema.String,
+  handler: () =>
+    Effect.tryPromise({ try: async () => (await signingIdentity()).pin, catch: failure }),
+});
+export const setHostSigning = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.SET_HOST_SIGNING,
+  payload: Schema.Struct({ id: Schema.String, pin: Schema.String }),
+  result: Schema.Boolean,
+  handler: ({ id, pin }) => saveAccess(() => Docker.prepareHostSigning(id, pin)),
 });

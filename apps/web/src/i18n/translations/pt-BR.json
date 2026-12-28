@@ -1,4 +1,6 @@
 {
+  "aa05c4334f2eb9d7": "Assinar commits e tags do Git com a identidade do computador",
+  "ae7f2c001d05b0c3": ["Permitir que qualquer processo neste devcontainer assine commits e tags do Git como ", ["identity"], "?"],
   "331feecbfd1a6ac7": "Ambiente adicionado sem acesso de agentes",
   "dd42e3ce85f61d44": "Permitir que agentes do computador e contêineres confiáveis trabalhem aqui com aprovação",
   "1c1ddbbd4567f2ab": "Desativado",
