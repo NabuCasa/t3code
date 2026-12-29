@@ -1808,9 +1808,16 @@ export const make = Effect.gen(function* () {
 
 // The upgrade helper runs outside the guest server. Classify agent processes
 // relative to that server and do a single scan without starting a poll loop.
-export const hasGuestAgentServer = (serverPid: number, threads: ReadonlySet<ThreadId>) =>
+export const hasGuestAgentServer = (
+  serverPid: number,
+  threads: ReadonlySet<ThreadId>,
+  launcherPid: number | undefined,
+) =>
   makeScanner(serverPid, Effect.succeed(false)).pipe(
     Effect.flatMap((scanner) => scanner.hasAgentServerForThreads(threads)),
+    Effect.provideService(ProcessLauncher.ProcessLauncher, {
+      currentPid: Effect.succeed(launcherPid),
+    }),
     Effect.scoped,
     Effect.provide([ProcessRunner.layer, FetchHttpClient.layer]),
   );

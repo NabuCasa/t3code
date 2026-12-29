@@ -192,6 +192,33 @@ function compatibleGuest(pid: number, runtimeFile: string) {
     return false;
   }
 }
+// The packaged Linux guest starts its proxy from the Node main thread.
+// A server without a proxy forks providers directly.
+function guestLauncherPid(serverPid: number): number | undefined {
+  const server = "/proc/" + serverPid;
+  try {
+    const executable = NodeFS.readlinkSync(server + "/exe");
+    const children = NodeFS.readFileSync(server + "/task/" + serverPid + "/children", "utf8");
+    for (const pid of children.match(/\d+/g) ?? []) {
+      const child = "/proc/" + pid;
+      try {
+        if (
+          NodeFS.readlinkSync(child + "/exe") === executable &&
+          NodeFS.readFileSync(child + "/cmdline", "utf8").split("\0")[1] === "__process-launcher" &&
+          /^PPid:\s*(\d+)$/m.exec(NodeFS.readFileSync(child + "/status", "utf8"))?.[1] ===
+            String(serverPid)
+        )
+          return Number(pid);
+      } catch {
+        // A short-lived child may have exited during the scan.
+      }
+    }
+  } catch {
+    // Without procfs child information, keep the conservative listener classification.
+  }
+  return undefined;
+}
+
 // Read the live projections even for guests that predate deferred upgrades.
 // A missing or locked database is not evidence that it is safe to stop.
 export async function guestHasWork(runtimeFile: string, serverPid?: number) {
@@ -274,7 +301,9 @@ export async function guestHasWork(runtimeFile: string, serverPid?: number) {
       if (threads.size === 0) return false;
       const { hasGuestAgentServer } = await import("../preview/PortScanner.ts");
       const listening = await Effect.runPromise(
-        hasGuestAgentServer(serverPid, threads).pipe(Effect.provide(NodeServices.layer)),
+        hasGuestAgentServer(serverPid, threads, guestLauncherPid(serverPid)).pipe(
+          Effect.provide(NodeServices.layer),
+        ),
       );
       // A new turn can start while the kernel's listener table is being scanned.
       return listening || !!work.get();

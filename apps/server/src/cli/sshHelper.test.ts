@@ -110,6 +110,50 @@ it("only permits an automatic upgrade with readable, idle projections", async ()
         await exited;
       }
       assert.isFalse(await guestHasWork(file, process.ppid));
+
+      // Model the packaged Linux server's launcher and a provider it started.
+      // The provider and its MCP server listen before a separate dev server starts.
+      NodeFS.writeFileSync(
+        NodePath.join(dir, "__process-launcher"),
+        `
+        require("node:child_process").spawn(process.execPath, ["provider.cjs"], {stdio:"inherit",detached:true});
+      `,
+      );
+      NodeFS.writeFileSync(
+        NodePath.join(dir, "provider.cjs"),
+        `
+        const start = (env) => require("node:child_process").spawn(process.execPath, ["-e",
+          'require("node:net").createServer().listen(0,"127.0.0.1",()=>console.log("ready"));process.stdin.resume().on("end",()=>process.exit())'
+        ], {stdio:["pipe","inherit","inherit"], detached:true, env});
+        let dev;
+        const provider = require("node:net").createServer();
+        provider.listen(0, "127.0.0.1", () => {
+          const mcp = start({...process.env, T3CODE_MCP_SERVER:"1"});
+          process.stdin.once("data", () => { dev = start(process.env); });
+          process.stdin.once("end", () => {
+            mcp.stdin.end();
+            dev?.stdin.end();
+            provider.close();
+          });
+        });
+      `,
+      );
+      const launcher = NodeChildProcess.spawn(process.execPath, ["__process-launcher"], {
+        cwd: dir,
+        env: { T3CODE_THREAD_ID: "live" },
+      });
+      const launcherExit = NodeEvents.EventEmitter.once(launcher, "exit");
+      try {
+        await NodeEvents.EventEmitter.once(launcher.stdout, "data");
+        const idle = await guestHasWork(file, process.pid);
+        launcher.stdin.write("start");
+        await NodeEvents.EventEmitter.once(launcher.stdout, "data");
+        assert.isFalse(idle);
+        assert.isTrue(await guestHasWork(file, process.pid));
+      } finally {
+        launcher.stdin.end();
+        await launcherExit;
+      }
     }
 
     // Handoff retains a busy session even after the new provider's run completes.
