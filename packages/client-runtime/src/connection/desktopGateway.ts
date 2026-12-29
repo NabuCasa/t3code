@@ -1,3 +1,4 @@
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -60,3 +61,18 @@ export const pairGateway = (base: string, code: string, id: EnvironmentId) =>
     Effect.flatMap(Schema.decodeUnknownEffect(Schema.String)),
     Effect.mapError(gatewayError),
   );
+
+// One lock table per onboarding service, shared by manual pairing and background scans.
+// Registration alone is too late to serialize: redeeming a code creates a host session.
+export const makeGatewayImports = Effect.gen(function* () {
+  const locks = yield* KeyedLock.make<EnvironmentId>();
+  return <E, R>(
+    id: EnvironmentId,
+    saved: Effect.Effect<boolean>,
+    pairAndSave: Effect.Effect<EnvironmentId | undefined, E, R>,
+  ) =>
+    locks.withLock(
+      id,
+      Effect.flatMap(saved, (present) => (present ? Effect.undefined : pairAndSave)),
+    );
+});

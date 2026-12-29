@@ -53,7 +53,7 @@ export const connectExpectedPairingUrl = createRuntimeCommand(connectionAtomRunt
   concurrency: {
     mode: "singleFlight",
     key: (input: { readonly pairingUrl: string; readonly expectedEnvironmentId: EnvironmentId }) =>
-      input.pairingUrl,
+      JSON.stringify([input.expectedEnvironmentId, input.pairingUrl]),
   },
   execute: (input: {
     readonly pairingUrl: string;

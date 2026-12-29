@@ -216,6 +216,7 @@ export function layerWithOptions(options: ConnectionLayerOptions) {
       const platformSource = yield* PlatformConnectionSource.PlatformConnectionSource;
       yield* watchDiscoveredCompatibility().pipe(Effect.forkScoped);
       yield* registry.start;
+      const onboarding = yield* ConnectionOnboarding.ConnectionOnboarding;
       // New hosts can come online long after this client connects to the desktop.
       yield* Stream.merge(
         SubscriptionRef.changes(registry.networkStatus),
@@ -225,7 +226,7 @@ export function layerWithOptions(options: ConnectionLayerOptions) {
         ),
       ).pipe(
         Stream.runForEach((status) =>
-          status === "offline" ? Effect.void : ConnectionOnboarding.refreshDesktopGateways,
+          status === "offline" ? Effect.void : onboarding.refreshDesktopGateways,
         ),
         Effect.forkScoped,
       );

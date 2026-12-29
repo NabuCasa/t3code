@@ -1,3 +1,7 @@
+import { useNavigation, type StackNavigationProp } from "nitro-ui-navigation";
+import type { SettingsRoutes } from "../../routes.ts";
+import { desktopGatewayPrefix } from "@t3tools/shared/advertisedEndpoint";
+import { parseUrl } from "@t3tools/shared/url";
 import { providerUpdateCheckFailed } from "@t3tools/client-runtime/provider-update";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -73,6 +77,7 @@ function failureText(
 
 /** The saved routes in the order the client tries them, reorderable and removable. */
 export function RoutesSection(props: { readonly environmentId: EnvironmentId }) {
+  const navigation = useNavigation<StackNavigationProp<SettingsRoutes>>();
   const theme = useTheme();
   const m = useMessages();
   const entry = useAtomValue(environmentCatalog.catalogValueAtom).entries.get(props.environmentId);
@@ -146,6 +151,25 @@ export function RoutesSection(props: { readonly environmentId: EnvironmentId }) 
         )
       }
     >
+      {routes.some((route) => {
+        const profile = Option.getOrNull(route.profile);
+        const url =
+          profile?._tag === "BearerConnectionProfile" ? parseUrl(profile.httpBaseUrl) : null;
+        return url && desktopGatewayPrefix(url);
+      }) ? (
+        <GroupedRow
+          key="repair-gateway"
+          title={m(msg("Repair gateway connection"))}
+          subtitle={m(msg("Scan or paste the current desktop gateway link."))}
+          chevron
+          onPress={() =>
+            navigation.push("AddEnvironment", {
+              mode: "direct",
+              expectedEnvironmentId: props.environmentId,
+            })
+          }
+        />
+      ) : null}
       {routes.map((route, index) => {
         const id = ids[index]!;
         const status =

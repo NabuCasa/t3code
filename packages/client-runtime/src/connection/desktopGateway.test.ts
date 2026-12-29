@@ -10,9 +10,37 @@ import * as Effect from "effect/Effect";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { bootstrapRemoteBearerSession } from "../authorization/remote.ts";
 import { layerRemoteHttpClient } from "../rpc/http.ts";
-import { gatewayAddress, gatewayTarget, listGateway, pairGateway } from "./desktopGateway.ts";
+import {
+  makeGatewayImports,
+  gatewayAddress,
+  gatewayTarget,
+  listGateway,
+  pairGateway,
+} from "./desktopGateway.ts";
 
 describe("desktop gateway pairing", () => {
+  it.effect("overlapping manual and background imports only redeem one host session", () =>
+    Effect.gen(function* () {
+      const importHost = yield* makeGatewayImports;
+      const id = EnvironmentId.make("shared");
+      let saved = false;
+      let sessions = 0;
+      const scan = importHost(
+        id,
+        Effect.sync(() => saved),
+        Effect.gen(function* () {
+          sessions++;
+          yield* Effect.yieldNow;
+          saved = true;
+          return id;
+        }),
+      );
+      const results = yield* Effect.all([scan, scan], { concurrency: 2 });
+      expect(sessions).toBe(1);
+      expect(results.filter((value) => value === id)).toHaveLength(1);
+    }),
+  );
+
   const base = "https://bluefin.example.ts.net:47338/";
   it.effect("preserves both gateway endpoints when saving the displayed address", () =>
     Effect.gen(function* () {
