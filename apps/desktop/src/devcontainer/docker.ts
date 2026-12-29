@@ -645,6 +645,8 @@ export function finishRouteSave(raw: string, saved: boolean) {
       continue;
     }
     f.saved = true;
+    // A slow pairing can outlast the first retry, which skips unsaved routes.
+    if (f.upgradeRetry) scheduleUpgrade(f);
     f.grants = unavailable.get(f.id)?.grants ?? f.grants;
     const signing = unavailable.get(f.id)?.signing;
     if (signing && !f.sandbox) {

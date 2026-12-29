@@ -149,7 +149,7 @@ describe("devcontainer discovery", () => {
     }
   });
   it.skipIf(NodeProcess.platform === "win32")(
-    "pairs through the retained guest while the staged CLI needs migrations",
+    "pairs through the retained guest and retries after a slow catalog save",
     async () => {
       const home = await NodeFSP.mkdtemp("/tmp/t3-pair-");
       const state = home + "/.t3/ssh-launch/devcontainer";
@@ -193,9 +193,21 @@ case "$1 $2" in
 esac`,
           { mode: 0o700 },
         );
-        expect((await attach(row.id, "0.1.18")).pairingCode).toBe("retained");
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const { host, pairingCode } = await attach(row.id, "0.1.18");
+        expect(pairingCode).toBe("retained");
+        const catalog = withRoutes(JSON.stringify({ profiles: [{ httpBaseUrl: host }] }));
+        await vi.advanceTimersByTimeAsync(65000);
+        expect(_install).toHaveBeenCalledOnce();
+        finishRouteSave(catalog, true);
+        expect(hostRoutes()[0]?.upgradePending).toBe(true);
+        _execute.mockResolvedValueOnce('{"remotePort":3774}');
+        await vi.advanceTimersByTimeAsync(60000);
+        expect(_install).toHaveBeenCalledTimes(2);
+        expect(hostRoutes()[0]?.upgradePending).toBeUndefined();
       } finally {
         closeAll();
+        vi.useRealTimers();
         docker.mockRestore();
         NodeModule.syncBuiltinESMExports();
         await NodeFSP.rm(home, { recursive: true, force: true });
