@@ -122,7 +122,7 @@ export async function guestArchive() {
   return archive;
 }
 
-export async function install(target: DesktopDevcontainer, version: string) {
+export async function install(target: DesktopDevcontainer, version: string, forceUpgrade = false) {
   const archive = await guestArchive();
   digest ??= archiveDigest(archive).catch((error) => {
     digest = undefined;
@@ -156,7 +156,11 @@ mv -T "$tmp" "$dest"`,
       ],
       await NodeFS.promises.readFile(archive),
     );
-  const options = { archiveVersion: version, recheckManagedServer: true };
+  const options = {
+    archiveVersion: version,
+    recheckManagedServer: true,
+    deferGuestUpgrade: !target.sandbox && !forceUpgrade,
+  };
   const original = buildRemoteT3RunnerScript(options).trimEnd();
   const launch = buildRemoteLaunchScript(options);
   if (!launch.includes(original)) throw new Error("Unknown T3 launcher.");

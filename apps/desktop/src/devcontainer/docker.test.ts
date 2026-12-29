@@ -20,6 +20,7 @@ import {
   prepareHostMcp,
   prepareHostSigning,
   restoreRoutes,
+  upgradeDevcontainer,
   wakeDevcontainer,
   closeAll,
   prepareHostGithub,
@@ -147,6 +148,45 @@ describe("devcontainer discovery", () => {
       NodeModule.syncBuiltinESMExports();
     }
   });
+  it.each([true, false])(
+    "rechecks deferred guests without starting Docker (force %s)",
+    async (force) => {
+      const listener = NodeNet.createServer();
+      await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
+      const address = listener.address();
+      if (!address || typeof address === "string") throw new Error("Expected TCP listener");
+      const { port } = address;
+      await new Promise<void>((resolve) => listener.close(() => resolve()));
+      const raw = JSON.stringify({
+        profiles: [{ httpBaseUrl: "http://127.0.0.1:" + port }],
+        devcontainers: [{ id: row.id, port, remotePort: 3773, pilot: true }],
+      });
+      const docker = mockRunningContainer();
+
+      using install = vi.spyOn(Runtime, "install").mockResolvedValue("launch");
+      using execute = vi
+        .spyOn(Runtime, "execute")
+        .mockResolvedValueOnce('{"remotePort":3773,"upgradePending":true}')
+        .mockResolvedValue('{"remotePort":3774}');
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        await restoreRoutes(raw, "0.1.18", "");
+        await vi.waitFor(() => expect(hostRoutes()[0]?.upgradePending).toBe(true));
+        if (force) expect(await upgradeDevcontainer(row.id)).toBe(true);
+        else await vi.advanceTimersByTimeAsync(60000);
+        await vi.waitFor(() => expect(hostRoutes()[0]?.upgradePending).toBeUndefined());
+        await vi.advanceTimersByTimeAsync(60000);
+        expect(install.mock.calls.map((call) => call[2])).toEqual([false, force]);
+        expect(execute).toHaveBeenCalledTimes(2);
+        expect(docker.mock.calls.some((call) => call[1]?.[0] === "start")).toBe(false);
+      } finally {
+        closeAll();
+        vi.useRealTimers();
+        docker.mockRestore();
+        NodeModule.syncBuiltinESMExports();
+      }
+    },
+  );
   it("waits for recovery cleanup and installs signing defaults before saving approval", async () => {
     const listener = NodeNet.createServer();
     await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));

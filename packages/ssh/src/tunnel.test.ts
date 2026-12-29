@@ -1390,6 +1390,7 @@ const canBind = (port) =>
     try {
       const runtime = JSON.parse(fs.readFileSync(a, "utf8"));
       const order = runtime.serverVersion.localeCompare(version, "en", { numeric: true });
+      if (order < 0 && process.env.T3CODE_DEFER_UPGRADE === "1") return process.stdout.write("deferred");
       if (String(runtime.pid) === b && order >= 0 && !fs.existsSync(process.env.HOME + "/missing-service")) return;
     } catch {}
   }
@@ -1479,12 +1480,20 @@ const canBind = (port) =>
           }),
         ),
       );
-      const tryConnect = (archiveVersion: string, recheckManagedServer = false) =>
+      const tryConnect = (
+        archiveVersion: string,
+        recheckManagedServer = false,
+        deferGuestUpgrade = false,
+      ) =>
         Effect.gen(function* () {
           const launch = `${root}/launch-${archiveVersion}.sh`;
           yield* fs.writeFileString(
             launch,
-            SshTunnel.buildRemoteLaunchScript({ archiveVersion, recheckManagedServer }),
+            SshTunnel.buildRemoteLaunchScript({
+              archiveVersion,
+              recheckManagedServer,
+              deferGuestUpgrade,
+            }),
           );
           return yield* runScript(home, [launch, "test-state"]);
         });
@@ -1509,6 +1518,18 @@ const canBind = (port) =>
       };
     });
 
+  it.live.skipIf(windowsHost)("retains the busy guest PID until replacement is allowed", () =>
+    Effect.gen(function* () {
+      const { connect, tryConnect, readManagedPid } = yield* prepareLaunch(["0.1.5", "0.1.6"]);
+      const pid = yield* connect("0.1.5");
+      const result = yield* tryConnect("0.1.6", true, true);
+      assert.equal(result.exitCode, 0, result.stderr);
+      assert.isTrue(JSON.parse(result.stdout).upgradePending);
+      assert.equal(yield* readManagedPid, pid);
+      assert.isTrue(isAlive(pid));
+      assert.notEqual(yield* connect("0.1.6", true), pid);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
   it.live.skipIf(windowsHost)("only a guest rechecks services with an unchanged runner", () =>
     Effect.gen(function* () {
       const { connect, loseService } = yield* prepareLaunch(["0.1.6"]);

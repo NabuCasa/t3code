@@ -70,6 +70,7 @@ export const DISMISS_SNAP_SHOT_ANIMATION_CHANNEL = "desktop:dismiss-snap-shot-an
 export const ACKNOWLEDGE_SNAP_SHOT_CHANNEL = "desktop:acknowledge-snap-shot";
 export const GET_CONNECTION_CATALOG_CHANNEL = "desktop:get-connection-catalog";
 export const SET_CONNECTION_CATALOG_CHANNEL = "desktop:set-connection-catalog";
+export const UPGRADE_DEVCONTAINER = "desktop:upgrade-devcontainer";
 export const WAKE_DEVCONTAINER = "desktop:wake-devcontainer";
 export const LIST_HOST_ROUTES = "desktop:list-host-routes";
 export const SET_HOST_GITHUB = "desktop:set-host-github";

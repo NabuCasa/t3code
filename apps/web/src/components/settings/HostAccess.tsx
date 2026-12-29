@@ -147,6 +147,21 @@ export function HostAccess({ runtimeId }: { runtimeId: string }) {
   const gt = useGT();
   const [runtime, setRuntime] = useState<DesktopDevcontainer | null>(null);
   const [signing, setSigning] = useState<{ pin: string; active: boolean } | null>(null);
+  const [pendingId, setPendingId] = useState<string | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Stop polling the desktop route once its automatic upgrade finishes.
+  useEffect(() => {
+    if (pendingId !== runtimeId) return;
+    const timer = window.setInterval(() => {
+      void window.desktopBridge
+        ?.listHostRoutes?.()
+        .then((routes) => {
+          if (!routes.some((route) => route.id === runtimeId && route.upgradePending))
+            setPendingId((previous) => (previous === runtimeId ? null : previous));
+        })
+        .catch(() => undefined);
+    }, 10000);
+    return () => window.clearInterval(timer);
+  }, [pendingId, runtimeId]);
   const [savedGithub, setSavedGithub] = useState<DesktopGithubAccess>(false);
   const [choices, setChoices] = useState<readonly DesktopGrant[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -164,6 +179,7 @@ export function HostAccess({ runtimeId }: { runtimeId: string }) {
       .then(([rows, grants, routes]) => {
         if (!current) return;
         const saved = routes?.find((route) => route.id === runtimeId);
+        setPendingId(saved?.upgradePending ? runtimeId : null);
         setSavedGithub(saved?.github ?? false);
         setSigning(saved?.signing ? { pin: saved.signing, active: !!saved.signingActive } : null);
         setRuntime(rows?.find((row) => row.id === runtimeId) ?? null);
@@ -211,6 +227,31 @@ export function HostAccess({ runtimeId }: { runtimeId: string }) {
           <T>Refresh</T>
         </Button>
       </div>
+      {pendingId === runtimeId && window.desktopBridge?.upgradeDevcontainer ? (
+        <div className="space-y-2">
+          <p>
+            <T>The T3 server will upgrade automatically when this devcontainer is idle.</T>
+          </p>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            onClick={() =>
+              void update(async () => {
+                if (
+                  !(await requestConfirmDialog(
+                    gt`Upgrade the T3 server now? This interrupts active threads and background work in this devcontainer.`,
+                  ))
+                )
+                  return true;
+                return (await window.desktopBridge?.upgradeDevcontainer?.(runtimeId)) ?? false;
+              })
+            }
+          >
+            <T>Upgrade now</T>
+          </Button>
+        </div>
+      ) : null}
       {error ? (
         <p role="alert" className="break-words text-destructive">
           {error}

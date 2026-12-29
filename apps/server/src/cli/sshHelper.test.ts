@@ -4,8 +4,35 @@ import type * as NodeNet from "node:net";
 
 import { assert, it } from "@effect/vitest";
 
-import { keepsRunningServer, probe } from "./sshHelper.ts";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
+import { guestHasWork, keepsRunningServer, probe } from "./sshHelper.ts";
 
+it("only permits an automatic upgrade with readable, idle projections", async () => {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "guest-work-"));
+  const file = NodePath.join(dir, "server-runtime.json");
+  const db = new NodeSqlite.DatabaseSync(NodePath.join(dir, "statev2.sqlite"));
+  try {
+    assert.isTrue(await guestHasWork(file));
+    db.exec(
+      "CREATE TABLE orchestration_v2_projection_runs(status TEXT); CREATE TABLE orchestration_v2_projection_provider_threads(payload_json TEXT)",
+    );
+    for (const status of ["queued", "preparing", "starting", "running", "waiting", "completed"]) {
+      db.exec("DELETE FROM orchestration_v2_projection_runs");
+      db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?)").run(status);
+      assert.equal(await guestHasWork(file), status !== "completed");
+    }
+    db.prepare("INSERT INTO orchestration_v2_projection_provider_threads VALUES (?)").run(
+      JSON.stringify({ pendingBackgroundTasks: [{}] }),
+    );
+    assert.isTrue(await guestHasWork(file));
+  } finally {
+    db.close();
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+});
 const runtime = (fields: Record<string, unknown>) =>
   JSON.stringify({ version: 1, pid: 42, port: 3773, ...fields });
 
