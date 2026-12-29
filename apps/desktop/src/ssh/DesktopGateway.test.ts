@@ -62,9 +62,11 @@ describe("Desktop gateway", () => {
     expect(gatewayOrigin("file:///")).toBeNull();
   });
   it("discovers only active forwards, protects pairing and relays both protocols", async () => {
-    const host = NodeHttp.createServer((req, res) =>
-      res.end(req.url + " " + req.headers.authorization),
-    );
+    const host = NodeHttp.createServer((req, res) => {
+      res.setHeader("Access-Control-Expose-Headers", "x-host-header");
+      if (req.url?.startsWith("/api/hooks/")) return res.end(JSON.stringify(req.headers));
+      res.end(req.url + " " + req.headers.authorization);
+    });
     host.on("upgrade", (req, socket) => {
       socket.write(
         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n" +
@@ -85,6 +87,9 @@ describe("Desktop gateway", () => {
       active: () => active,
     });
     const port = await listen(gateway.server);
+    const agent = new NodeHttp.Agent({ keepAlive: true, maxSockets: 1 });
+    const counts: number[] = [];
+    gateway.server.on("request", (req) => counts.push(req.socket.listenerCount("close")));
     const send = (path: string, token: string, method = "POST", localAddress = "127.0.0.1") =>
       new Promise<string>((resolve, reject) => {
         const req = NodeHttp.request(
@@ -94,9 +99,21 @@ describe("Desktop gateway", () => {
             path,
             method,
             localAddress,
-            headers: { authorization: "Bearer " + token },
+            agent,
+            headers: {
+              authorization: "Bearer " + token,
+              "x-custom-signature": "signed",
+              "x-forwarded-for": "fake",
+              connection: "keep-alive, x-hop",
+              "x-hop": "private",
+            },
           },
           (res) => {
+            if (path.endsWith("/.well-known/t3/environment")) {
+              resolve(JSON.stringify(res.headers));
+              res.resume();
+              return;
+            }
             let body = "";
             res.on("data", (chunk) => {
               body += chunk;
@@ -122,6 +139,20 @@ describe("Desktop gateway", () => {
         "200 /api/auth/session Bearer phone",
       );
       expect(await send("/desktop/one/oauth/token", "phone")).toBe("200 /oauth/token Bearer phone");
+      const descriptor = JSON.parse(
+        await send("/desktop/one/.well-known/t3/environment", "phone", "GET"),
+      );
+      expect(descriptor["access-control-expose-headers"]).toContain("x-host-header");
+      expect(descriptor["access-control-expose-headers"]).toContain("x-t3-gateway-origin");
+      expect(descriptor["x-t3-gateway-origin"]).toBe(active[0]!.origin.origin);
+      const hook = JSON.parse(
+        (await send("/desktop/one/api/hooks/task/token?event=push", "phone")).slice(4),
+      );
+      expect(hook["x-custom-signature"]).toBe("signed");
+      expect(hook["x-forwarded-for"]).toBeUndefined();
+      expect(hook["x-hop"]).toBeUndefined();
+      for (let i = 0; i < 15; i++) await send("/desktop/one/api/auth/session", "phone", "GET");
+      expect(new Set(counts.slice(-15)).size).toBe(1);
       expect(await send("/desktop/one/other", "phone")).toBe("404 ");
       for (const path of [
         "/ws",
@@ -170,6 +201,7 @@ describe("Desktop gateway", () => {
       });
       expect(await send("/desktop/two/api/auth/session", "phone", "GET")).toBe("503 ");
     } finally {
+      agent.destroy();
       gateway.close();
       host.close();
     }

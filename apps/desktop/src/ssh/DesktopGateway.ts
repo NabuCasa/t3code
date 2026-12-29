@@ -123,8 +123,9 @@ export function createDesktopGateway(options: {
     return value.length === expected.length && NodeCrypto.timingSafeEqual(value, expected);
   };
   const route = /^\/desktop\/([\w-]{1,128})(\/.*)$/;
-  const forwards = new Map<NodeStream.Duplex, Forward>();
-  const track = (socket: NodeStream.Duplex, entry: Forward) => {
+  type ForwardStream = NodeStream.Duplex | NodeHttp.ServerResponse;
+  const forwards = new Map<ForwardStream, Forward>();
+  const track = (socket: ForwardStream, entry: Forward) => {
     forwards.set(socket, entry);
     socket.once("close", () => forwards.delete(socket));
   };
@@ -143,7 +144,8 @@ export function createDesktopGateway(options: {
         "Access-Control-Allow-Origin",
         req.headers.origin === "t3code-dev://app" ? "t3code-dev://app" : "t3code://app",
       );
-      res.setHeader("Access-Control-Expose-Headers", "etag, content-range, x-t3-gateway-origin");
+      const exposed = "etag, content-range, x-t3-gateway-origin";
+      res.setHeader("Access-Control-Expose-Headers", exposed);
       res.setHeader("Access-Control-Allow-Credentials", "true");
       if (req.method === "OPTIONS") {
         res.setHeader(
@@ -178,17 +180,19 @@ export function createDesktopGateway(options: {
         return fail(404);
       const entry = find(match[1]!);
       if (!entry) return fail(503);
-      track(req.socket, entry);
-      res.once("finish", () => forwards.delete(req.socket));
+      track(res, entry);
       const upstream = transport(entry.origin).request(
         entry.origin,
         {
           method: req.method,
           path: match[2]!,
-          headers: forwardHeaders(req, false),
+          headers: forwardHeaders(req, false, match[2]!),
           agent: false,
         },
         (reply) => {
+          const upstreamExposed = reply.headers["access-control-expose-headers"];
+          if (upstreamExposed)
+            reply.headers["access-control-expose-headers"] = upstreamExposed + ", " + exposed;
           delete reply.headers["set-cookie"];
           delete reply.headers["x-t3-gateway-origin"];
           if (match[2] === "/.well-known/t3/environment")
@@ -276,14 +280,29 @@ export function createDesktopGateway(options: {
   };
 }
 
-function forwardHeaders(req: NodeHttp.IncomingMessage, upgrade: boolean) {
+function forwardHeaders(req: NodeHttp.IncomingMessage, upgrade: boolean, path = "") {
+  // Webhook senders choose their signature and event header names. Keep delivery
+  // metadata on this route only and never pass client-supplied proxy identity.
+  const webhook = req.method === "POST" && /^\/api\/hooks\/[^/?]+\/[^/?]+(?:\?|$)/.test(path);
+  const hopHeaders = new Set(
+    req.headers.connection
+      ?.toLowerCase()
+      .split(",")
+      .map((name) => name.trim()),
+  );
+
   const headers: Record<string, string> = {};
   for (const [key, value] of Object.entries(req.headers)) {
     if (
       typeof value === "string" &&
-      /^(authorization|dpop|accept|content-type|content-encoding|content-length|range|if-none-match|if-modified-since|x-t3-orchestration-protocol|user-agent|sec-websocket-.*)$/i.test(
-        key,
-      )
+      !hopHeaders.has(key) &&
+      (webhook
+        ? !/^(?:host$|connection$|keep-alive$|te$|trailer$|transfer-encoding$|upgrade$|cookie$|origin$|referer$|expect$|forwarded$|via$|proxy-|x-forwarded-|x-real-ip$|x-t3-|sec-)/i.test(
+            key,
+          )
+        : /^(authorization|dpop|accept|content-type|content-encoding|content-length|range|if-none-match|if-modified-since|x-t3-orchestration-protocol|user-agent|sec-websocket-.*)$/i.test(
+            key,
+          ))
     )
       headers[key] = value;
   }
