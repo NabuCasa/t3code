@@ -436,6 +436,7 @@ interface Forward extends Listener {
   apps: (Listener & { remotePort: number })[];
   summary: string;
   stopGithub?: (() => void) | undefined;
+  waking?: Promise<boolean> | undefined;
   checking?: Promise<void> | undefined;
 }
 const forwards = new Map<string, Forward>();
@@ -742,6 +743,34 @@ export async function restoreRoutes(raw: string, version: string, stateDir: stri
 }
 
 const runner = '"$HOME/.t3/ssh-launch/devcontainer/run-t3.sh"';
+
+// Only foreground thread actions may start a stopped container. Passive
+// catalog reads, probes and WebSocket retries all use ensureRunning directly.
+export function wakeDevcontainer(hosts: readonly string[]): Promise<boolean> {
+  const matches = [...forwards.values()].filter(
+    (f) => f.saved && !f.sandbox && hosts.includes("http://127.0.0.1:" + f.port),
+  );
+  const f = matches[0];
+  if (matches.length !== 1 || !f) return Promise.resolve(false);
+  f.waking ??= wakeSaved(f).finally(() => {
+    f.waking = undefined;
+  });
+  return f.waking;
+}
+
+async function wakeSaved(f: Forward) {
+  const row = (await inspections()).find((r) => r.id === f.id);
+  if (!row || !parseContainer(row) || forwards.get(f.id) !== f) return false;
+  if (row.state !== "running") {
+    await docker(["start", f.id]);
+    f.started = "";
+  }
+  // A background probe may still be finishing with the pre-start state.
+  if (f.checking) await f.checking.catch(() => undefined);
+  if (forwards.get(f.id) !== f) return false;
+  await ensureRunning(f);
+  return true;
+}
 
 // T3 reconnects after losing its WebSocket. Check the Docker start timestamp on a new
 // connection, coalescing simultaneous requests. A stopped container stays stopped.

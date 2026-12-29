@@ -1,3 +1,4 @@
+import { useRetrySavedEnvironment } from "~/hooks/useThreadDevcontainer";
 import { HostAccess, useHostRoute } from "./HostAccess";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
@@ -71,13 +72,11 @@ import { t3ConnectMcpUrl } from "@t3tools/client-runtime/t3-connect-state";
 import { useManagedTunnelUsage } from "~/cloud/managedRelayState";
 import { useT3ConnectAccountPage } from "../clerk/T3ConnectAccountPages";
 import { TunnelLimitAlert, TunnelUsageMeter, TunnelUsageMeterSkeleton } from "../cloud/TunnelUsage";
-import { environmentCatalog } from "~/connection/catalog";
 import { isLoopbackHostname } from "~/environments/primary/target";
 import { readEnvironmentScope } from "~/state/session";
 import { type EnvironmentPresentation, useRelayEnvironmentDiscovery } from "~/state/environments";
 import { APP_VERSION } from "~/branding";
 import { useManagedPolicy } from "~/state/managedPolicy";
-import { useAtomCommand } from "../../state/use-atom-command";
 import { useUpdateEnvironmentSettings } from "~/hooks/useSettings";
 import { serverEnvironment } from "~/state/server";
 import {
@@ -236,7 +235,7 @@ export function SavedBackendListRow({
   ) {
     setLastRelayHttpBaseUrl(discoveredRelayHttpBaseUrl);
   }
-  const retryNow = useAtomCommand(environmentCatalog.retryNow);
+  const retryNow = useRetrySavedEnvironment(environment);
   const {
     diagnosis: currentDiagnosis,
     state: connectionState,
@@ -411,7 +410,7 @@ export function SavedBackendListRow({
             <ConnectionDiagnosisPanel
               hostLabel={environment.label}
               diagnosis={diagnosis}
-              onRetry={() => void retryNow(environmentId)}
+              onRetry={retryNow}
               reloadsToRetry={environment.connection.signInMissing === true}
               onAddRoute={relayOnly ? () => onAddRoute(environment) : null}
             />

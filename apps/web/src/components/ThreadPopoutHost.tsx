@@ -1,3 +1,4 @@
+import { useThreadDevcontainer } from "~/hooks/useThreadDevcontainer";
 import { APP_DISPLAY_NAME } from "~/branding";
 import { useBroadcastMode } from "~/hooks/useBroadcastMode";
 import { useAtomValue } from "@effect/atom-react";
@@ -141,6 +142,7 @@ function ThreadPopoutWindow({ popout }: { readonly popout: ThreadPopout }) {
       unlistedThreadDetail: unlistedDetail,
       draftThreadExists: false,
     }) === "missing";
+  useThreadDevcontainer(gone ? null : threadRef.environmentId, threadRef.threadId);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes the native window once its thread is deleted, archived or hidden by a tag filter
   useEffect(() => {
     if (gone) closeThreadPopout(threadRef);

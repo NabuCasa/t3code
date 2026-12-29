@@ -12,6 +12,7 @@ import { Link, Navigate, useNavigate, useRouterState } from "@tanstack/react-rou
 import { T, useMessages } from "gt-react";
 import { useEffect, useState } from "react";
 
+import { useThreadDevcontainer } from "../hooks/useThreadDevcontainer";
 import ChatView from "./ChatView";
 import { PoppedOutThreadState } from "./ThreadPopoutHost";
 import { WorkspacePageHeader } from "./WorkspacePageHeader";
@@ -101,6 +102,10 @@ export function ThreadRouteView({
     draftId === null ? null : store.getPromotedDraftRedirect(draftId),
   );
   const serverThreadRef = target.kind === "server" ? target.threadRef : null;
+  useThreadDevcontainer(
+    background ? null : (serverThreadRef?.environmentId ?? draftSession?.environmentId ?? null),
+    serverThreadRef?.threadId ?? draftId,
+  );
   const serverThreadShell = useQuietThreadShell(serverThreadRef);
   // One view per thread: its own window has the chat, so this one offers the way back.
   const poppedOut = useThreadPopout(serverThreadRef) !== undefined;

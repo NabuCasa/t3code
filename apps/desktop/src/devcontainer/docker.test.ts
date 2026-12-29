@@ -20,6 +20,7 @@ import {
   prepareHostMcp,
   prepareHostSigning,
   restoreRoutes,
+  wakeDevcontainer,
   closeAll,
   prepareHostGithub,
   eligibleGrants,
@@ -51,19 +52,21 @@ describe("devcontainer discovery", () => {
     metadata: JSON.stringify([{ remoteUser: "node" }, { remoteUser: "vscode" }]),
     mounts: [{ Source: "/projects/app", Destination: "/workspaces/app" }],
   };
-  function mockRunningContainer() {
+  function mockRunningContainer(initialState = "running") {
+    let state = initialState;
     const childProcess = NodeProcess.getBuiltinModule("child_process");
     const docker = vi
       .spyOn(childProcess, "execFile")
       .mockImplementation((_cmd, args, _options, done) => {
         if (!done || !Array.isArray(args)) throw new Error("Unexpected Docker command");
+        if (args[0] === "start") state = "running";
         done(
           null,
           args[0] === "ps"
             ? row.id
             : JSON.stringify({
                 ...row,
-                state: "running",
+                state,
                 metadata: JSON.stringify([{ forwardPorts: [3000] }]),
               }),
           "",
@@ -73,6 +76,48 @@ describe("devcontainer discovery", () => {
     NodeModule.syncBuiltinESMExports();
     return docker;
   }
+  it("starts a saved container once on thread demand and never stops it", async () => {
+    const listener = NodeNet.createServer();
+    await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
+    const address = listener.address();
+    if (!address || typeof address === "string") throw new Error("Expected TCP listener");
+    const { port } = address;
+    await new Promise<void>((resolve) => listener.close(() => resolve()));
+    const host = "http://127.0.0.1:" + port;
+    const raw = JSON.stringify({
+      profiles: [{ httpBaseUrl: host }],
+      devcontainers: [{ id: row.id, port, remotePort: 3773 }],
+    });
+    const docker = mockRunningContainer("exited");
+    using _boxes = vi.spyOn(Runtime, "sandboxes").mockResolvedValue([]);
+    using launch = vi.spyOn(Runtime, "execute").mockResolvedValue('{"remotePort":3773}');
+    const commands = () => docker.mock.calls.map((call) => call[1]);
+    try {
+      await restoreRoutes(raw, "0.1.17", "");
+      await vi.waitFor(() =>
+        expect(commands()).toContainEqual(expect.arrayContaining(["inspect"])),
+      );
+      expect(await wakeDevcontainer(["http://127.0.0.1:1"])).toBe(false);
+      expect(launch).not.toHaveBeenCalled();
+      expect(commands()).not.toContainEqual(["start", row.id]);
+      expect(await Promise.all([wakeDevcontainer([host]), wakeDevcontainer([host])])).toEqual([
+        true,
+        true,
+      ]);
+      expect(launch).toHaveBeenCalledOnce();
+      expect(await wakeDevcontainer([host])).toBe(true);
+      closeAll();
+      expect(await wakeDevcontainer([host])).toBe(false);
+      expect(commands().filter((args) => Array.isArray(args) && args[0] === "start")).toEqual([
+        ["start", row.id],
+      ]);
+      expect(commands()).not.toContainEqual(expect.arrayContaining(["stop"]));
+    } finally {
+      closeAll();
+      docker.mockRestore();
+      NodeModule.syncBuiltinESMExports();
+    }
+  });
   it("preserves signing defaults when a replacement port fails to attach", async () => {
     const listener = NodeNet.createServer();
     await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));

@@ -1,3 +1,4 @@
+import { useRetrySavedEnvironment } from "~/hooks/useThreadDevcontainer";
 import { useAtomValue } from "@effect/atom-react";
 import { connectionStatusTitle } from "@t3tools/client-runtime/connection";
 import type { PeerLinkHealth } from "@t3tools/client-runtime/state/peerLinks";
@@ -10,13 +11,11 @@ import { ArrowRightIcon, ClockAlertIcon, PlusIcon, TriangleAlertIcon, XIcon } fr
 import { LegendList } from "@legendapp/list/react";
 import { type ReactNode, useRef, useState } from "react";
 
-import { environmentCatalog } from "~/connection/catalog";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import type { EnvironmentPresentation } from "~/state/environments";
 import type { AddEnvironmentPrefill } from "~/state/linkedThreadView";
 import { peerLinkEnvironment } from "~/state/peerLinks";
-import { useAtomCommand } from "~/state/use-atom-command";
 import { useClientSettings } from "../../hooks/useSettings";
 import { accessConfig } from "../auth/ConnectAgentSurface";
 import { retryClerkLoad } from "../clerk/clerkLoadFailure";
@@ -616,7 +615,7 @@ function LinkAnother({
 function Reconnect({ environment }: { readonly environment: EnvironmentPresentation }) {
   const gt = useGT();
   const m = useMessages();
-  const retryNow = useAtomCommand(environmentCatalog.retryNow);
+  const retryNow = useRetrySavedEnvironment(environment);
   const { phase, signInMissing } = environment.connection;
   if (!environment.entry.enabled || phase === "connected" || phase === "unsupported") return null;
   return (
@@ -626,7 +625,7 @@ function Reconnect({ environment }: { readonly environment: EnvironmentPresentat
         size="xs"
         variant="outline"
         disabled={phase === "connecting"}
-        onClick={signInMissing ? retryClerkLoad : () => void retryNow(environment.environmentId)}
+        onClick={signInMissing ? retryClerkLoad : retryNow}
       >
         {signInMissing ? gt`Reload` : gt`Reconnect`}
       </Button>

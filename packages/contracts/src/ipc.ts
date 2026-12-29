@@ -1210,6 +1210,7 @@ export interface DesktopBridge {
   onGatewayPair?: (handler: (id: EnvironmentId) => Promise<string | null>) => () => void;
   getConnectionCatalog: () => Promise<string | null>;
   setConnectionCatalog: (catalog: string, sshTunnelClaim?: string) => Promise<boolean>;
+  wakeDevcontainer?: (hosts: readonly string[]) => Promise<boolean>;
   listHostRoutes?: () => Promise<
     readonly {
       id: string;
