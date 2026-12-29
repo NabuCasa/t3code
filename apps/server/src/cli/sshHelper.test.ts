@@ -16,16 +16,36 @@ it("only permits an automatic upgrade with readable, idle projections", async ()
   const db = new NodeSqlite.DatabaseSync(NodePath.join(dir, "statev2.sqlite"));
   try {
     assert.isTrue(await guestHasWork(file));
-    db.exec(
-      "CREATE TABLE orchestration_v2_projection_runs(status TEXT); CREATE TABLE orchestration_v2_projection_provider_threads(payload_json TEXT)",
-    );
+    db.exec(`
+      CREATE TABLE orchestration_v2_projection_runs(status TEXT);
+      CREATE TABLE orchestration_v2_projection_provider_threads(thread_id TEXT, payload_json TEXT);
+      CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY, deleted_at TEXT, archived_at TEXT);
+      CREATE TABLE orchestration_v2_projection_subagents(thread_id TEXT, origin TEXT, status TEXT);
+      INSERT INTO orchestration_v2_projection_threads VALUES
+        ('live', NULL, NULL), ('deleted', 'yesterday', NULL), ('archived', NULL, 'yesterday');
+    `);
     for (const status of ["queued", "preparing", "starting", "running", "waiting", "completed"]) {
       db.exec("DELETE FROM orchestration_v2_projection_runs");
       db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?)").run(status);
       assert.equal(await guestHasWork(file), status !== "completed");
     }
-    db.prepare("INSERT INTO orchestration_v2_projection_provider_threads VALUES (?)").run(
+    db.prepare("INSERT INTO orchestration_v2_projection_provider_threads VALUES ('live', ?)").run(
       JSON.stringify({ pendingBackgroundTasks: [{}] }),
+    );
+    assert.isTrue(await guestHasWork(file));
+    db.exec("UPDATE orchestration_v2_projection_provider_threads SET thread_id = 'deleted'");
+    assert.isFalse(await guestHasWork(file));
+
+    db.exec(`
+      INSERT INTO orchestration_v2_projection_provider_threads VALUES ('live', '{"pendingBackgroundTasks":[]}');
+      INSERT INTO orchestration_v2_projection_subagents VALUES
+        ('deleted', 'provider_native', 'running'),
+        ('archived', 'provider_native', 'running'),
+        ('live', 'provider_native', 'completed');
+    `);
+    assert.isFalse(await guestHasWork(file));
+    db.exec(
+      "UPDATE orchestration_v2_projection_subagents SET status = 'running' WHERE thread_id = 'live'",
     );
     assert.isTrue(await guestHasWork(file));
   } finally {

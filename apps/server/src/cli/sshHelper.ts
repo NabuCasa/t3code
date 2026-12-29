@@ -204,10 +204,21 @@ export async function guestHasWork(runtimeFile: string) {
         SELECT 1 FROM orchestration_v2_projection_runs
         WHERE status IN ('queued','preparing','starting','running','waiting')
         UNION ALL
-        SELECT 1 FROM orchestration_v2_projection_provider_threads
-        WHERE CASE WHEN json_valid(payload_json)
-          THEN json_array_length(payload_json, '$.pendingBackgroundTasks') > 0
+        SELECT 1 FROM orchestration_v2_projection_provider_threads AS provider_thread
+        WHERE CASE WHEN json_valid(provider_thread.payload_json)
+          THEN json_array_length(provider_thread.payload_json, '$.pendingBackgroundTasks') > 0
           ELSE 0 END
+          -- Recovery never clears pending tasks for deleted threads.
+          AND NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_threads AS owner
+            WHERE owner.thread_id = provider_thread.thread_id AND owner.deleted_at IS NOT NULL
+          )
+        UNION ALL
+        -- Native agents can outlive the parent run without a pending task.
+        SELECT 1 FROM orchestration_v2_projection_subagents AS agent
+        JOIN orchestration_v2_projection_threads AS owner ON owner.thread_id = agent.thread_id
+        WHERE agent.origin = 'provider_native' AND agent.status = 'running'
+          AND owner.deleted_at IS NULL AND owner.archived_at IS NULL
         LIMIT 1
       `)
         .get();
