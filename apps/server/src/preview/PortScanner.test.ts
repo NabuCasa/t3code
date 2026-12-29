@@ -506,11 +506,56 @@ effectIt.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
   },
 );
 
+effectIt.effect.each(["directory", "link", "environment", "readable"] as const)(
+  "requires complete Linux socket ownership for upgrades: %s",
+  (mode) => {
+    const denied = Effect.fail(
+      PlatformError.systemError({
+        _tag: "PermissionDenied",
+        module: "FileSystem",
+        method: mode,
+      }),
+    );
+    const files = FileSystem.layerNoop({
+      readFileString: (path) => {
+        if (path.startsWith("/proc/net/tcp"))
+          return Effect.succeed(PROC_NET_TCP.split("\n").slice(0, 2).join("\n"));
+        if (path.endsWith("/environ") && mode === "environment") return denied;
+        return Effect.succeed("");
+      },
+      readDirectory: (path) =>
+        path === "/proc"
+          ? Effect.succeed(["1234"])
+          : mode === "directory"
+            ? denied
+            : Effect.succeed(["3"]),
+      readLink: () => (mode === "link" ? denied : Effect.succeed("socket:[5001]")),
+    });
+    return Effect.gen(function* () {
+      const busy = yield* PortScanner.guestMayHaveAgentServer(
+        42,
+        new Set([ThreadId.make("thread-agent")]),
+        undefined,
+      );
+      expect(busy).toBe(mode !== "readable");
+    }).pipe(
+      Effect.provide([
+        files,
+        Layer.succeed(HostProcess.Platform, "linux"),
+        Layer.succeed(ProcessRunner.ProcessRunner, {
+          run: () => Effect.succeed(processOutput("")),
+        }),
+      ]),
+    );
+  },
+);
+
 effectIt.effect.each([
   { mode: "missing", fallback: true },
   { mode: "denied", fallback: true },
   { mode: "invalid", fallback: true },
   { mode: "fd-unavailable", fallback: true },
+  { mode: "probe-error", fallback: true },
   { mode: "fd-budget", fallback: true },
   { mode: "fd-budget-no-lsof", fallback: true },
   { mode: "ipv6-denied", fallback: true },
@@ -522,11 +567,11 @@ effectIt.effect.each([
   let procWalks = 0;
   const missing = FileSystem.makeNoop({});
   const layer = layerScanner.pipe(
-    Layer.provide(
+    Layer.provideMerge(
       Layer.mergeAll(
         FileSystem.layerNoop({
           readFileString: (path) => {
-            if (!path.startsWith("/proc/net/tcp") || mode === "missing") {
+            if (!path.startsWith("/proc/net/tcp") || mode === "missing" || mode === "probe-error") {
               return missing.readFileString(path);
             }
             if (mode === "denied" || (mode === "ipv6-denied" && path.endsWith("tcp6"))) {
@@ -571,6 +616,11 @@ effectIt.effect.each([
         Layer.succeed(ProcessRunner.ProcessRunner, {
           run: () => {
             lsofSpawns += 1;
+            if (mode === "probe-error")
+              return Effect.succeed({
+                ...processOutput(""),
+                code: ChildProcessSpawner.ExitCode(1),
+              });
             if (mode === "fd-budget-no-lsof") return lsofNotInstalled;
             return Effect.succeed(processOutput(`p1234\ncnode\nn*:${LSOF_TEST_PORT}\n`));
           },
@@ -583,7 +633,11 @@ effectIt.effect.each([
   return Effect.gen(function* () {
     const scanner = yield* ownedScanner();
     expect((yield* scanner.scan()).map(({ port }) => port)).toEqual(
-      mode === "fd-budget-no-lsof" ? [8765] : fallback ? [LSOF_TEST_PORT] : [],
+      mode === "fd-budget-no-lsof"
+        ? [8765]
+        : fallback && mode !== "probe-error"
+          ? [LSOF_TEST_PORT]
+          : [],
     );
     if (mode === "fd-budget-no-lsof") {
       for (let i = 0; i < 3; i += 1) {
@@ -592,6 +646,14 @@ effectIt.effect.each([
       expect(procWalks).toBe(4);
     }
     expect(lsofSpawns).toBe(fallback ? 1 : 0);
+    // An empty or partial preview cannot establish that a guest is idle.
+    expect(
+      yield* PortScanner.guestMayHaveAgentServer(
+        42,
+        new Set([ThreadId.make("thread-agent")]),
+        undefined,
+      ),
+    ).toBe(fallback && mode !== "darwin");
   }).pipe(Effect.provide(layer));
 });
 

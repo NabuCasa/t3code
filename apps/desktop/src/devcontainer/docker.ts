@@ -437,6 +437,7 @@ interface Forward extends Listener {
   summary: string;
   stopGithub?: (() => void) | undefined;
   waking?: Promise<boolean> | undefined;
+  upgradeRetry?: NodeJS.Timeout;
   checking?: Promise<void> | undefined;
 }
 const forwards = new Map<string, Forward>();
@@ -445,6 +446,7 @@ function stop(listener: Listener) {
   for (const socket of listener.sockets) socket.destroy();
 }
 function close(f: Forward) {
+  if (f.upgradeRetry) clearTimeout(f.upgradeRetry);
   if (forwards.get(f.id) === f) forwards.delete(f.id);
   if (f.retry) clearInterval(f.retry);
   if (f.githubRetry) clearTimeout(f.githubRetry);
@@ -643,6 +645,8 @@ export function finishRouteSave(raw: string, saved: boolean) {
       continue;
     }
     f.saved = true;
+    // A slow pairing can outlast the first retry, which skips unsaved routes.
+    if (f.upgradeRetry) scheduleUpgrade(f);
     f.grants = unavailable.get(f.id)?.grants ?? f.grants;
     const signing = unavailable.get(f.id)?.signing;
     if (signing && !f.sandbox) {
@@ -742,8 +746,6 @@ export async function restoreRoutes(raw: string, version: string, stateDir: stri
   }
 }
 
-const runner = '"$HOME/.t3/ssh-launch/devcontainer/run-t3.sh"';
-
 // Only foreground thread actions may start a stopped container. Passive
 // catalog reads, probes and WebSocket retries all use ensureRunning directly.
 export function wakeDevcontainer(hosts: readonly string[]): Promise<boolean> {
@@ -781,7 +783,32 @@ function ensureRunning(f: Forward, requested?: DesktopGithubAccess) {
     });
   return f.checking;
 }
-async function recover(f: Forward, requested?: DesktopGithubAccess) {
+export async function upgradeDevcontainer(id: string, force = true): Promise<boolean> {
+  const f = forwards.get(id);
+  if (!f?.saved || f.sandbox || !f.upgradeRetry) return false;
+  if (f.checking) {
+    await f.checking.catch(() => undefined);
+    if (forwards.get(id) !== f) return false;
+    if (!f.upgradeRetry) return true;
+    return upgradeDevcontainer(id, force);
+  }
+  f.checking = recover(f, undefined, force ? "force" : "idle").finally(() => {
+    f.checking = undefined;
+    if (f.upgradeRetry && forwards.get(id) === f) scheduleUpgrade(f);
+  });
+  await f.checking;
+  return !force || !f.upgradeRetry;
+}
+function scheduleUpgrade(f: Forward) {
+  if (f.upgradeRetry) clearTimeout(f.upgradeRetry);
+  // oxlint-disable-next-line effecttsgo/global-timers -- Recheck only guests with a pending update.
+  f.upgradeRetry = setTimeout(
+    () => void upgradeDevcontainer(f.id, false).catch(() => undefined),
+    60_000,
+  );
+  f.upgradeRetry.unref();
+}
+async function recover(f: Forward, requested?: DesktopGithubAccess, upgrade?: "force" | "idle") {
   if (f.sandbox) {
     const target = (await Runtime.sandboxes()).find(
       (c) => c.id === f.id && c.sandbox === f.sandbox,
@@ -793,7 +820,7 @@ async function recover(f: Forward, requested?: DesktopGithubAccess) {
     }
     return;
   }
-  if (f.started) {
+  if (f.started && !upgrade) {
     const stamp = await docker([
       "inspect",
       "--format",
@@ -820,7 +847,8 @@ async function recover(f: Forward, requested?: DesktopGithubAccess) {
     "-e",
     "1",
   ]);
-  await launch(f, target, requested);
+  await launch(f, target, requested, upgrade === "force");
+  if (upgrade && f.upgradeRetry && f.started === row.started) return;
   await forwardApps(f, row, f.preferred);
   if (f.saved) {
     if (f.signing) resumeSigning(f);
@@ -833,9 +861,14 @@ async function recover(f: Forward, requested?: DesktopGithubAccess) {
   } else await setupGithub(f, target);
   f.started = row.started;
 }
-async function launch(f: Forward, target: DesktopDevcontainer, access = f.github) {
+async function launch(
+  f: Forward,
+  target: DesktopDevcontainer,
+  access = f.github,
+  forceUpgrade = false,
+) {
   const script = f.pilot
-    ? await Runtime.install(target, f.version)
+    ? await Runtime.install(target, f.version, forceUpgrade)
     : buildRemoteLaunchScript({ archiveVersion: f.version });
   const owner = typeof access === "string" ? access : undefined;
   if (owner && !/^[a-z0-9][a-z0-9-]{0,38}$/u.test(owner)) throw new Error("Invalid GitHub owner.");
@@ -860,9 +893,12 @@ async function launch(f: Forward, target: DesktopDevcontainer, access = f.github
         (access ? "(\n" + script + "\n)\n" + verifyGithubMode : script),
     );
   const output = target.sandbox ? await execute() : await writeSigning(f.id, execute);
-  const { remotePort, remoteHost } = JSON.parse(output.split("\n").at(-1) ?? "{}");
+  const { remotePort, remoteHost, upgradePending } = JSON.parse(output.split("\n").at(-1) ?? "{}");
   if (!validPort(remotePort) || (remoteHost && remoteHost !== "127.0.0.1"))
     throw new Error("Expected an IPv4 loopback server in the devcontainer.");
+  if (f.upgradeRetry) clearTimeout(f.upgradeRetry);
+  delete f.upgradeRetry;
+  if (upgradePending === true && !target.sandbox && forwards.get(f.id) === f) scheduleUpgrade(f);
   f.activeGithub = access;
   f.remotePort = remotePort;
   void reconnectMcp(f).catch(() => undefined);
@@ -917,6 +953,7 @@ export function hostRoutes() {
     (f) => ({
       id: f.id,
       host: "http://127.0.0.1:" + f.port,
+      ...("upgradeRetry" in f && f.upgradeRetry ? { upgradePending: true } : {}),
       ...(f.github ? { github: f.github } : {}),
       ...(f.signing
         ? { signing: f.signing, signingActive: "stopSigning" in f && !!f.stopSigning }
@@ -1220,10 +1257,14 @@ export async function attach(
       ["sh", "-s", "--"],
       `set -eu
 export T3CODE_HOME="$HOME/.t3"
-if ! message=$(${runner} project add "$PWD" 2>&1); then
-  case "$message" in *ProjectAlreadyExistsError*) ;; *) echo "Could not add the container workspace." >&2; exit 1;; esac
+${Runtime.pairingRunner(!!forward.upgradeRetry)}
+if ! message=$("$runner" project add "$PWD" 2>&1); then
+  case "$message" in
+    *ProjectAlreadyExistsError*|*"An active project already exists for '"*) ;;
+    *) echo "Could not add the container workspace." >&2; exit 1;;
+  esac
 fi
-${runner} auth pairing create --ttl 2m --label "T3 Desktop devcontainer" --json
+"$runner" auth pairing create --ttl 2m --label "T3 Desktop devcontainer" --json
 `,
     );
     const { credential } = JSON.parse(result);

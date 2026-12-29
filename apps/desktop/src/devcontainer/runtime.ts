@@ -122,7 +122,22 @@ export async function guestArchive() {
   return archive;
 }
 
-export async function install(target: DesktopDevcontainer, version: string) {
+const guestEnvironment = `export T3CODE_MCP_GUEST=1
+${NodeProcess.env.T3CODE_DISABLE_TAILSCALE === "1" ? "export T3CODE_DISABLE_TAILSCALE=1" : ""}`;
+
+// run-t3.sh is already staged for the next build. Until the server switches,
+// database commands must use the build that owns the current schema.
+export function pairingRunner(deferred: boolean) {
+  if (!deferred) return 'runner="$HOME/.t3/ssh-launch/devcontainer/run-t3.sh"';
+  return `${guestEnvironment}
+pid=$(cat "$HOME/.t3/ssh-launch/devcontainer/pid")
+case "$pid" in ''|*[!0-9]*) exit 1;; esac
+runner=$(readlink "/proc/$pid/exe")
+root=$(cd "$HOME/.t3/runtime/pilot" && pwd -P)
+case "$runner" in "$root"/*/t3) ;; *) echo "Cannot locate the running guest build. Retry attachment." >&2; exit 1;; esac`;
+}
+
+export async function install(target: DesktopDevcontainer, version: string, forceUpgrade = false) {
   const archive = await guestArchive();
   digest ??= archiveDigest(archive).catch((error) => {
     digest = undefined;
@@ -156,15 +171,18 @@ mv -T "$tmp" "$dest"`,
       ],
       await NodeFS.promises.readFile(archive),
     );
-  const options = { archiveVersion: version, recheckManagedServer: true };
+  const options = {
+    archiveVersion: version,
+    recheckManagedServer: true,
+    deferGuestUpgrade: !target.sandbox && !forceUpgrade,
+  };
   const original = buildRemoteT3RunnerScript(options).trimEnd();
   const launch = buildRemoteLaunchScript(options);
   if (!launch.includes(original)) throw new Error("Unknown T3 launcher.");
   return launch.replace(
     original,
     () => `#!/bin/sh
-export T3CODE_MCP_GUEST=1
-${NodeProcess.env.T3CODE_DISABLE_TAILSCALE === "1" ? "export T3CODE_DISABLE_TAILSCALE=1" : ""}
+${guestEnvironment}
 exec ${dir}/t3 "$@"`,
   );
 }

@@ -231,6 +231,7 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     ),
   ...(clientPlatform === "linux"
     ? {
+        upgradeDevcontainer: (id) => ipcRenderer.invoke(IpcChannels.UPGRADE_DEVCONTAINER, id),
         wakeDevcontainer: (hosts) => ipcRenderer.invoke(IpcChannels.WAKE_DEVCONTAINER, hosts),
         listHostRoutes: () => ipcRenderer.invoke(IpcChannels.LIST_HOST_ROUTES),
         getHostSigningIdentity: () => ipcRenderer.invoke(IpcChannels.GET_HOST_SIGNING_IDENTITY),

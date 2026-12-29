@@ -1,3 +1,5 @@
+import "~/index.css";
+import { ConfirmDialogHost } from "../ConfirmDialogHost";
 import type { DesktopGrant } from "@t3tools/contracts/ipc";
 import { HostAccess, useHostRoute } from "./HostAccess";
 import * as Atom from "effect/reactivity/Atom";
@@ -243,6 +245,35 @@ describe("AddEnvironmentDialog", () => {
     }
     await using _screen = await render(<Match />);
     await expect.element(page.getByText("box/unrelated")).toBeVisible();
+  });
+
+  it("keeps the pending upgrade on cancel and clears it after confirmation", async () => {
+    let pending = true;
+    using _bridge = stubGlobal("desktopBridge", {
+      discoverDevcontainers: async () => [],
+      listHostRoutes: async () => [
+        { id: "guest", host: "http://127.0.0.1:4000", upgradePending: pending },
+      ],
+      upgradeDevcontainer: async (id: string) => {
+        if (id !== "guest") return false;
+        pending = false;
+        return true;
+      },
+    });
+    await using _screen = await render(
+      <>
+        <HostAccess runtimeId="guest" />
+        <ConfirmDialogHost />
+      </>,
+    );
+    const upgrade = page.getByRole("button", { name: "Upgrade now" });
+    await userEvent.click(upgrade);
+    await userEvent.click(page.getByRole("button", { name: "Cancel" }));
+    await expect.element(upgrade).toBeEnabled();
+    await userEvent.click(upgrade);
+    await userEvent.click(page.getByRole("button", { name: "Confirm" }));
+    await expect.element(upgrade).not.toBeInTheDocument();
+    expect(pending).toBe(false);
   });
 
   it("revokes Git signing offline without touching GitHub", async () => {

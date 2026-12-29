@@ -26,6 +26,12 @@ function failure(error: unknown) {
   });
 }
 
+export const upgradeDevcontainer = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.UPGRADE_DEVCONTAINER,
+  payload: Schema.String,
+  result: Schema.Boolean,
+  handler: (id) => Effect.tryPromise({ try: () => Docker.upgradeDevcontainer(id), catch: failure }),
+});
 export const wakeDevcontainer = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.WAKE_DEVCONTAINER,
   payload: Schema.Array(Schema.String),
@@ -136,6 +142,7 @@ export const listHostRoutes = DesktopIpc.makeIpcMethod({
       host: Schema.String,
       github: Schema.optionalKey(DesktopGithubAccessSchema),
       signing: Schema.optionalKey(Schema.String),
+      upgradePending: Schema.optionalKey(Schema.Boolean),
       signingActive: Schema.optionalKey(Schema.Boolean),
     }),
   ),

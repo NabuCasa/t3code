@@ -122,6 +122,7 @@ const REMOTE_LAUNCH_TIMEOUT_MS =
 export interface RemoteT3RunnerOptions {
   /** A bundled guest may need to repair a missing service even with an unchanged runner. */
   readonly recheckManagedServer?: boolean;
+  readonly deferGuestUpgrade?: boolean;
   readonly nodeScriptPath?: string | null;
   readonly nodeEngineRange?: string | null;
   readonly archiveVersion?: string | null;
@@ -919,9 +920,12 @@ wait_for_new_server() {
   server_migrating && wait_ready "@@T3_MIGRATION_GRACE_MS@@"
 }
 # An older client replacing a same-or-newer server would run below the database's migrations.
+UPGRADE_FIELD=""
 keeps_running_server() {
   [ "$T3_ARCHIVE_MODE" = "1" ] &&
-    "$RUNNER_FILE" __ssh-helper keep-server "$DEFAULT_RUNTIME_FILE" "$REMOTE_PID" >/dev/null 2>&1
+    KEEP_RESULT="$(T3CODE_DEFER_UPGRADE=@@T3_DEFER_UPGRADE@@ "$RUNNER_FILE" __ssh-helper keep-server "$DEFAULT_RUNTIME_FILE" "$REMOTE_PID" 2>/dev/null)" || return 1
+  if [ "$KEEP_RESULT" = deferred ]; then UPGRADE_FIELD='"upgradePending":true,'; fi
+  return 0
 }
 @@T3_MANAGED_SERVER_RUNNING_SCRIPT@@
 # The server publishes its runtime record only after it answers, so one that
@@ -1331,7 +1335,7 @@ REMOTE_HOST_FIELD=""
 if [ "$REMOTE_HOST" = "::1" ]; then
   REMOTE_HOST_FIELD='"remoteHost":"::1",'
 fi
-printf '{"remotePort":%s,%s"serverKind":"%s"}\\n' "$REMOTE_PORT" "$REMOTE_HOST_FIELD" "\${REMOTE_MANAGED:-managed}"
+printf '{"remotePort":%s,%s%s"serverKind":"%s"}\\n' "$REMOTE_PORT" "$REMOTE_HOST_FIELD" "$UPGRADE_FIELD" "\${REMOTE_MANAGED:-managed}"
 exit 0
 }
 `;
@@ -1457,6 +1461,7 @@ export function buildRemoteLaunchScript(input?: RemoteT3RunnerOptions): string {
     T3_UPDATE_MARKER_FILE: DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE,
     T3_UPDATE_TTL_MS: String(DESKTOP_UPDATE_IN_PROGRESS_TTL_MS),
     T3_UPDATE_TTL_SECONDS: String(DESKTOP_UPDATE_IN_PROGRESS_TTL_MS / 1000),
+    T3_DEFER_UPGRADE: input?.deferGuestUpgrade ? "1" : "0",
     T3_RECHECK_MANAGED: input?.recheckManagedServer ? "1" : "0",
     T3_ARCHIVE_MODE: isNodeScriptRunner(input) ? "0" : "1",
     T3_NODE_ENV_SCRIPT: buildRemoteNodeEnvScript(input),

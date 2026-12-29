@@ -20,6 +20,7 @@ import {
   prepareHostMcp,
   prepareHostSigning,
   restoreRoutes,
+  upgradeDevcontainer,
   wakeDevcontainer,
   closeAll,
   prepareHostGithub,
@@ -147,6 +148,112 @@ describe("devcontainer discovery", () => {
       NodeModule.syncBuiltinESMExports();
     }
   });
+  it.skipIf(NodeProcess.platform === "win32")(
+    "pairs through the retained guest and retries after a slow catalog save",
+    async () => {
+      const home = await NodeFSP.mkdtemp("/tmp/t3-pair-");
+      const state = home + "/.t3/ssh-launch/devcontainer";
+      // /proc exposes the physical executable path even when /tmp is a symlink.
+      const retained = (await NodeFSP.realpath(home)) + "/.t3/runtime/pilot/old";
+      const docker = mockRunningContainer();
+      using _boxes = vi.spyOn(Runtime, "sandboxes").mockResolvedValue([]);
+      using _archive = vi.spyOn(Runtime, "guestArchive").mockResolvedValue("archive");
+      using _install = vi.spyOn(Runtime, "install").mockResolvedValue("launch");
+      using _probe = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(async () => Response.json({ environmentId: "guest" }));
+      using _execute = vi
+        .spyOn(Runtime, "execute")
+        .mockResolvedValueOnce('{"remotePort":3773,"upgradePending":true}')
+        .mockImplementation(async (_target, _args, input) =>
+          NodeChildProcess.execFileSync("sh", ["-s"], {
+            encoding: "utf8",
+            env: { HOME: home },
+            input: `readlink() { test "$1" = /proc/42/exe && echo "${retained}/t3"; }
+${input}`,
+          }),
+        );
+      try {
+        await NodeFSP.mkdir(state, { recursive: true });
+        await NodeFSP.mkdir(retained, { recursive: true });
+        await NodeFSP.writeFile(state + "/pid", "42");
+        await NodeFSP.writeFile(
+          state + "/run-t3.sh",
+          "#!/bin/sh\necho 'Pending migrations' >&2; exit 1",
+          { mode: 0o700 },
+        );
+        await NodeFSP.writeFile(
+          retained + "/t3",
+          `#!/bin/sh
+set -eu
+test "$T3CODE_MCP_GUEST" = 1
+case "$1 $2" in
+  "project add") touch "$HOME/added"; echo "An active project already exists for '$PWD'." >&2; exit 1;;
+  "auth pairing") test -f "$HOME/added" && echo '{"credential":"retained"}';;
+  *) exit 1;;
+esac`,
+          { mode: 0o700 },
+        );
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const { host, pairingCode } = await attach(row.id, "0.1.18");
+        expect(pairingCode).toBe("retained");
+        const catalog = withRoutes(JSON.stringify({ profiles: [{ httpBaseUrl: host }] }));
+        await vi.advanceTimersByTimeAsync(65000);
+        expect(_install).toHaveBeenCalledOnce();
+        finishRouteSave(catalog, true);
+        expect(hostRoutes()[0]?.upgradePending).toBe(true);
+        _execute.mockResolvedValueOnce('{"remotePort":3774}');
+        await vi.advanceTimersByTimeAsync(60000);
+        expect(_install).toHaveBeenCalledTimes(2);
+        expect(hostRoutes()[0]?.upgradePending).toBeUndefined();
+      } finally {
+        closeAll();
+        vi.useRealTimers();
+        docker.mockRestore();
+        NodeModule.syncBuiltinESMExports();
+        await NodeFSP.rm(home, { recursive: true, force: true });
+      }
+    },
+  );
+  it.each([true, false])(
+    "rechecks deferred guests without starting Docker (force %s)",
+    async (force) => {
+      const listener = NodeNet.createServer();
+      await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
+      const address = listener.address();
+      if (!address || typeof address === "string") throw new Error("Expected TCP listener");
+      const { port } = address;
+      await new Promise<void>((resolve) => listener.close(() => resolve()));
+      const raw = JSON.stringify({
+        profiles: [{ httpBaseUrl: "http://127.0.0.1:" + port }],
+        devcontainers: [{ id: row.id, port, remotePort: 3773, pilot: true }],
+      });
+      const docker = mockRunningContainer();
+
+      using install = vi.spyOn(Runtime, "install").mockResolvedValue("launch");
+      using execute = vi
+        .spyOn(Runtime, "execute")
+        .mockResolvedValueOnce('{"remotePort":3773,"upgradePending":true}')
+        .mockResolvedValue('{"remotePort":3774}');
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        await restoreRoutes(raw, "0.1.18", "");
+        await vi.waitFor(() => expect(hostRoutes()[0]?.upgradePending).toBe(true));
+        if (force) expect(await upgradeDevcontainer(row.id)).toBe(true);
+        else await vi.advanceTimersByTimeAsync(60000);
+        await vi.waitFor(() => expect(hostRoutes()[0]?.upgradePending).toBeUndefined());
+        await vi.advanceTimersByTimeAsync(60000);
+        expect(install.mock.calls.map((call) => call[2])).toEqual([false, force]);
+        expect(execute).toHaveBeenCalledTimes(2);
+        expect(docker.mock.calls.some((call) => call[1]?.[0] === "start")).toBe(false);
+      } finally {
+        closeAll();
+        vi.useRealTimers();
+        docker.mockRestore();
+        NodeModule.syncBuiltinESMExports();
+      }
+    },
+  );
   it("waits for recovery cleanup and installs signing defaults before saving approval", async () => {
     const listener = NodeNet.createServer();
     await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
