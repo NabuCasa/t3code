@@ -112,7 +112,14 @@ export function createDesktopGateway(options: {
   clients: ReadonlyMap<string, string>;
   active: () => readonly Forward[];
 }) {
-  const sockets = new Set<NodeStream.Duplex>();
+  const sockets = new Set<NodeNet.Socket>();
+  const connected = new Map<NodeHttp.IncomingMessage["socket"], string>();
+  const markConnected = (req: NodeHttp.IncomingMessage) => {
+    const ip = req.socket.remoteAddress;
+    if (!ip || connected.has(req.socket)) return;
+    connected.set(req.socket, ip);
+    req.socket.once("close", () => connected.delete(req.socket));
+  };
   const find = (id: string) => options.active().find((entry) => entry.id === id);
   function allowed(req: NodeHttp.IncomingMessage) {
     const origin = req.headers.origin;
@@ -186,6 +193,7 @@ export function createDesktopGateway(options: {
       const path = req.url ?? "";
       if (path === "/desktop" || /^\/desktop\/[\w-]+\/pair$/.test(path)) {
         if (req.method !== "POST" || !authorized(req)) return fail(403);
+        markConnected(req);
         res.setHeader("Cache-Control", "no-store");
         res.setHeader("Content-Type", "application/json");
         if (path === "/desktop") {
@@ -195,7 +203,8 @@ export function createDesktopGateway(options: {
         const entry = find(path.split("/")[2]!);
         if (!entry) return fail(404);
         const credential = await entry.pair();
-        if (!credential || find(entry.id)?.origin.href !== entry.origin.href) return fail(503);
+        if (!authorized(req) || !credential || find(entry.id)?.origin.href !== entry.origin.href)
+          return fail(503);
         res.end(JSON.stringify(credential));
         return;
       }
@@ -307,6 +316,7 @@ export function createDesktopGateway(options: {
         peer.on("error", () => socket.destroy());
         peer.on("close", () => socket.destroy());
         socket.on("close", () => peer.destroy());
+        markConnected(req);
         socket.write("HTTP/1.1 101 Switching Protocols\r\n");
         for (const [key, value] of Object.entries(reply.headers)) {
           if (/^(connection|upgrade|sec-websocket-.*)$/i.test(key))
@@ -325,6 +335,10 @@ export function createDesktopGateway(options: {
   });
   return {
     server,
+    connected: (ip: string) => Array.from(connected.values()).includes(ip),
+    disconnect: (ip: string) => {
+      for (const socket of sockets) if (socket.remoteAddress === ip) socket.destroy();
+    },
     reconcile: () => {
       for (const [socket, entry] of forwards) {
         if (find(entry.id)?.origin.href !== entry.origin.href) socket.destroy();

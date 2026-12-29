@@ -19,6 +19,45 @@ async function listen(server: NodeHttp.Server) {
 
 describe("Desktop gateway", () => {
   const secret = "a".repeat(64);
+  it("disconnects only a revoked device and rejects its old discovery key", async () => {
+    const ip = "127.0.0.1";
+    const clients = new Map([[ip, secret]]);
+    const gateway = createDesktopGateway({ clients, active: () => [] });
+    const port = await listen(gateway.server);
+    const agent = new NodeHttp.Agent({ keepAlive: true });
+    const discover = () =>
+      new Promise<number | undefined>((resolve, reject) => {
+        const req = NodeHttp.request(
+          {
+            host: ip,
+            port,
+            agent,
+            path: "/desktop",
+            method: "POST",
+            headers: { authorization: "Bearer gateway-" + secret },
+          },
+          (res) => {
+            res.resume();
+            res.once("end", () => resolve(res.statusCode));
+          },
+        );
+        req.on("error", reject);
+        req.end();
+      });
+    try {
+      expect(await discover()).toBe(200);
+      expect(gateway.connected(ip)).toBe(true);
+      gateway.disconnect("127.0.0.2");
+      expect(await discover()).toBe(200);
+      clients.delete(ip);
+      gateway.disconnect(ip);
+      await vi.waitFor(() => expect(gateway.connected(ip)).toBe(false));
+      expect(await discover()).toBe(403);
+    } finally {
+      agent.destroy();
+      gateway.close();
+    }
+  });
   it("retries a missing interface and cancels retries at shutdown", () => {
     vi.useFakeTimers();
     try {

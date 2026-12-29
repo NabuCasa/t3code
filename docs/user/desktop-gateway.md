@@ -4,7 +4,15 @@ One pairing link adds the source desktop’s connected T3 environments to a seco
 
 ## Set up the source desktop
 
-Choose one of the following networks.
+For a trusted LAN, open **Settings → Environments → Desktop gateway** in the fork. Select this computer’s private IPv4 address and turn on the gateway. First-time setup uses OpenSSL to create a local certificate. Allow TCP port 47338 from the intended devices and reserve their addresses in DHCP.
+
+Select **Add device**, enter its name and private IPv4 address, then select **Create link**. Scan the QR code on that device or use **Copy link**. Keep links private. Each grants access to current and future environments, including command execution. Expand **Available environments** to check which hosts are being shared.
+
+**Show link** displays an existing device’s link. **Regenerate** replaces its discovery key while preserving existing sessions. **Revoke** immediately disconnects that IP and blocks access through this gateway. Revoke any independent host sessions separately. Turning off the gateway disconnects everyone and preserves the list for next time. Changes take effect without restarting.
+
+## Alternative setup from the command line
+
+For a custom configuration file or Tailscale, choose one of the following networks. The desktop manages the file selected by `T3_DESKTOP_GATEWAY_CONFIG` when it starts.
 
 ### Local network without Tailscale
 
@@ -74,4 +82,4 @@ This uses the fork's [Personal Team build](../../apps/mobile/README.md) without 
 
 ## Revoke access
 
-Restart the source desktop without the configuration variable to disable the gateway. To remove one device, remove its entry from the file’s `clients` array and restart with the edited file. For a lost device, remove it from the network and revoke its sessions under **Sharing & access** on each host. Rotating a pairing key alone leaves existing sessions valid.
+Use **Revoke** in the desktop gateway settings. For a lost device, remove it from the network and revoke its sessions under **Sharing & access** on each host. Rotating a pairing key alone leaves existing sessions valid.

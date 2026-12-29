@@ -182,3 +182,5 @@ export const GATEWAY_ROUTES = "desktop:gateway-routes";
 export const GATEWAY_PAIR = "desktop:gateway-pair";
 
 export const OPEN_PINNED_GATEWAY = "desktop:open-pinned-gateway";
+
+export const MANAGE_GATEWAY = "desktop:manage-gateway";
