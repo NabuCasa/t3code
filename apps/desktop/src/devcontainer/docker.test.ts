@@ -153,7 +153,8 @@ describe("devcontainer discovery", () => {
     async () => {
       const home = await NodeFSP.mkdtemp("/tmp/t3-pair-");
       const state = home + "/.t3/ssh-launch/devcontainer";
-      const retained = home + "/.t3/runtime/pilot/old";
+      // /proc exposes the physical executable path even when /tmp is a symlink.
+      const retained = (await NodeFSP.realpath(home)) + "/.t3/runtime/pilot/old";
       const docker = mockRunningContainer();
       using _boxes = vi.spyOn(Runtime, "sandboxes").mockResolvedValue([]);
       using _archive = vi.spyOn(Runtime, "guestArchive").mockResolvedValue("archive");
