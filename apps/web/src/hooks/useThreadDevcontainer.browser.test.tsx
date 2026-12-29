@@ -49,4 +49,7 @@ it("requests startup once per offline thread visit and skips disabled environmen
   expect(wake).toHaveBeenCalledTimes(2);
   await screen.rerender(view("disabled"));
   expect(wake).toHaveBeenCalledTimes(2);
+  // A popout mounts its own thread without navigating the main window.
+  await using _popout = await render(view("popout"));
+  expect(wake).toHaveBeenCalledTimes(3);
 });

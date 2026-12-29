@@ -6,7 +6,7 @@ import {
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useEffect, useEffectEvent } from "react";
 import { environmentCatalog } from "../connection/catalog";
-import { useEnvironment } from "../state/environments";
+import { useEnvironment, type EnvironmentPresentation } from "../state/environments";
 import { useAtomCommand } from "../state/use-atom-command";
 
 export async function wakeDevcontainer(entry: ConnectionCatalogEntry) {
@@ -17,6 +17,13 @@ export async function wakeDevcontainer(entry: ConnectionCatalogEntry) {
   });
   // Let the existing environment diagnosis and retry UI handle startup failures.
   return hosts.length > 0 && window.desktopBridge.wakeDevcontainer(hosts).catch(() => false);
+}
+
+export function useRetrySavedEnvironment(environment: EnvironmentPresentation) {
+  const retry = useAtomCommand(environmentCatalog.retryNow);
+  return () => {
+    void wakeDevcontainer(environment.entry).then(() => retry(environment.environmentId));
+  };
 }
 
 export function useThreadDevcontainer(environmentId: EnvironmentId | null, thread: string | null) {

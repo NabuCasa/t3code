@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 import "~/index.css";
-import { render } from "../../../test/render";
+import { render, stubGlobal } from "../../../test/render";
 import { FleetDetails } from "./EnvironmentsMapDetails";
 import {
   buildFleetGraph,
@@ -76,6 +76,63 @@ const hub: FleetEnvironmentInput = {
 };
 
 describe("EnvironmentsMap", () => {
+  it("wakes a saved devcontainer from the map Reconnect button", async () => {
+    const wake = vi.fn(() => new Promise<boolean>(() => {}));
+    using _bridge = stubGlobal("desktopBridge", {
+      wakeDevcontainer: wake,
+      getClientSettings: async () => null,
+    });
+    const httpBaseUrl = "http://127.0.0.1:4111";
+    const environmentId = hub.environmentId;
+    const graph = buildFleetGraph({
+      clientLabel: "This browser",
+      environments: [{ ...hub, phase: "reconnecting" }],
+      connectMachines: [],
+      now: linkedAt,
+    });
+    await using _screen = await render(
+      <FleetDetails
+        graph={graph}
+        stacks={fleetStacks(graph, new Set())}
+        environments={[
+          {
+            environmentId,
+            label: hub.label,
+            displayUrl: httpBaseUrl,
+            relayManaged: false,
+            pinned: false,
+            entry: {
+              target: new PrimaryConnectionTarget({
+                environmentId,
+                label: hub.label,
+                httpBaseUrl,
+                wsBaseUrl: "ws://127.0.0.1:4111/ws",
+              }),
+              profile: Option.none(),
+              enabled: true,
+            },
+            connection: { phase: "reconnecting", error: null, traceId: null },
+            refusedRouteIds: [],
+            serverConfig: null,
+          },
+        ]}
+        connectProblem={null}
+        selection={{ kind: "node", id: fleetEnvironmentNodeId(environmentId) }}
+        found={null}
+        onSelect={() => {}}
+        onLinkFrom={() => {}}
+        onLinkBack={() => {}}
+        onToggleStack={() => {}}
+        onAddEnvironment={() => {}}
+        renderSavedEnvironment={() => <span>Saved</span>}
+        renderConnectMachine={() => null}
+      />,
+    );
+    expect(wake).not.toHaveBeenCalled();
+    await page.getByRole("button", { name: "Reconnect", exact: true }).click();
+    expect(wake).toHaveBeenCalledExactlyOnceWith([httpBaseUrl]);
+  });
+
   it("adds a machine known only through a link as that machine, at its address", async () => {
     const vm = EnvironmentId.make("vm-1");
     const graph = buildFleetGraph({
