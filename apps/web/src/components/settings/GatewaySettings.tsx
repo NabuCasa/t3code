@@ -1,3 +1,4 @@
+import { isGatewayLanHost } from "@t3tools/shared/hostClassification";
 import { useEffect, useState } from "react";
 import { useGT } from "gt-react";
 import type { DesktopBridge, GatewayCommand, GatewayState } from "@t3tools/contracts/ipc";
@@ -72,17 +73,19 @@ export function GatewaySettings({
   }, [manage, busy]);
   async function run(command: GatewayCommand) {
     if (busy) return;
+    const target = "id" in command ? state?.devices.find((d) => d.id === command.id) : undefined;
+    const label = target?.name || target?.ip || name.trim() || ip.trim();
     if (
       command.action === "revoke" &&
       !(await ensureLocalApi().dialogs.confirm(
-        gt`Disconnect ${{ ip: command.ip }} and block its gateway access? Revoke independent sessions on each host separately.`,
+        gt`Disconnect ${{ ip: label }} and block its gateway access? Revoke independent sessions on each host separately.`,
       ))
     )
       return;
     if (
       command.action === "rotate" &&
       !(await ensureLocalApi().dialogs.confirm(
-        gt`Replace the pairing link for ${{ ip: command.ip }}? The old link will stop discovering environments. Existing sessions stay connected.`,
+        gt`Replace the pairing link for ${{ ip: label }}? The device will need the new link to reconnect.`,
       ))
     )
       return;
@@ -92,7 +95,7 @@ export function GatewaySettings({
     try {
       const { link, ...next } = await manage(command);
       setState(next);
-      if (link && "ip" in command) setShown({ ip: command.ip, link });
+      if (link) setShown({ ip: label, link });
       if (command.action === "add") {
         setAdding(false);
         setName("");
@@ -105,7 +108,8 @@ export function GatewaySettings({
   }
   const host = state?.host || address || state?.addresses[0] || "";
   const invalid = state?.error === "CONFIG";
-  const duplicate = state?.devices.some((d) => d.ip === ip.trim());
+  const lan = isGatewayLanHost(host);
+  const duplicate = state?.devices.some((d) => (lan ? d.name === name.trim() : d.ip === ip.trim()));
   return (
     <SettingsSection
       title={gt`Desktop gateway`}
@@ -121,7 +125,7 @@ export function GatewaySettings({
       }
     >
       <div className="space-y-3 px-3 py-3 text-sm sm:px-4">
-        <p className="text-muted-foreground">{gt`Share this desktop’s connected environments with trusted devices. Use a reserved IP address for each device.`}</p>
+        <p className="text-muted-foreground">{gt`Share this desktop’s connected environments with trusted devices. Use a separate private link for each device.`}</p>
         {failure && (
           <p
             role="alert"
@@ -201,48 +205,51 @@ export function GatewaySettings({
                         value={name}
                         onChange={(e) => setName(e.target.value)}
                       />
-                      <Input
-                        className="min-w-36 flex-1"
-                        aria-label={gt`Device IPv4 address`}
-                        placeholder={gt`Device IPv4 address`}
-                        required
-                        value={ip}
-                        onChange={(e) => setIp(e.target.value)}
-                      />
+                      {!lan && (
+                        <Input
+                          className="min-w-36 flex-1"
+                          aria-label={gt`Device IPv4 address`}
+                          placeholder={gt`Device IPv4 address`}
+                          required
+                          value={ip}
+                          onChange={(e) => setIp(e.target.value)}
+                        />
+                      )}
                       <Button
                         type="submit"
-                        disabled={busy || !ip.trim() || duplicate}
+                        disabled={busy || !(lan ? name : ip).trim() || duplicate}
                       >{gt`Create link`}</Button>
                     </div>
                     {duplicate && <p>{gt`This device already has a link. Use Show link below.`}</p>}
                   </form>
                 )}
                 {state.devices.map((device) => (
-                  <div className="flex flex-wrap items-center gap-2 border-t pt-3" key={device.ip}>
+                  <div className="flex flex-wrap items-center gap-2 border-t pt-3" key={device.id}>
                     <div className="mr-auto">
                       <div>{device.name || device.ip}</div>
                       <div className="text-xs text-muted-foreground">
-                        {device.name && device.ip + " · "}
-                        {device.connected ? gt`Connected` : gt`Not connected`}
+                        {device.name && device.ip && device.ip + " · "}
+                        {device.connected ? gt`Connected` : gt`Not connected`}{" "}
+                        {lan && device.legacy && gt`Fixed IP until client upgrade`}
                       </div>
                     </div>
                     <Button
                       size="xs"
                       variant="outline"
                       disabled={busy || !state.ready}
-                      onClick={() => void run({ action: "show", ip: device.ip })}
+                      onClick={() => void run({ action: "show", id: device.id })}
                     >{gt`Show link`}</Button>
                     <Button
                       size="xs"
                       variant="outline"
                       disabled={busy || !state.ready}
-                      onClick={() => void run({ action: "rotate", ip: device.ip })}
+                      onClick={() => void run({ action: "rotate", id: device.id })}
                     >{gt`Regenerate`}</Button>
                     <Button
                       size="xs"
                       variant="destructive"
                       disabled={busy}
-                      onClick={() => void run({ action: "revoke", ip: device.ip })}
+                      onClick={() => void run({ action: "revoke", id: device.id })}
                     >{gt`Revoke`}</Button>
                   </div>
                 ))}

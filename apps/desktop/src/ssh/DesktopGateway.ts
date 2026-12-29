@@ -111,14 +111,50 @@ export function createDesktopGateway(options: {
   tls?: NodeHttps.ServerOptions;
   clients: ReadonlyMap<string, string>;
   active: () => readonly Forward[];
+  legacy?: ReadonlyMap<string, string>;
+  upgradeDevice?: (id: string) => Promise<void>;
 }) {
   const sockets = new Set<NodeNet.Socket>();
-  const connected = new Map<NodeHttp.IncomingMessage["socket"], string>();
+  const authenticated = new WeakMap<NodeNet.Socket, string>();
+  const admitted = new Map<NodeNet.Socket, string>();
+  const connected = new Map<NodeNet.Socket, string>();
+  const legacyId = (socket: NodeNet.Socket) =>
+    options.legacy ? options.legacy.get(socket.remoteAddress ?? "") : socket.remoteAddress;
+  const identity = (socket: NodeNet.Socket) => authenticated.get(socket) ?? legacyId(socket);
+  function admit(socket: NodeNet.Socket) {
+    const id = identity(socket);
+    if (!id) return;
+    if (!admitted.has(socket)) socket.once("close", () => admitted.delete(socket));
+    admitted.set(socket, id);
+  }
   const markConnected = (req: NodeHttp.IncomingMessage) => {
-    const ip = req.socket.remoteAddress;
-    if (!ip || connected.has(req.socket)) return;
-    connected.set(req.socket, ip);
+    const id = identity(req.socket);
+    if (!id || connected.has(req.socket)) return;
+    connected.set(req.socket, id);
     req.socket.once("close", () => connected.delete(req.socket));
+  };
+  const authenticate = async (req: NodeHttp.IncomingMessage, res: NodeHttp.ServerResponse) => {
+    const supplied = Buffer.from(req.headers.authorization ?? "");
+    if (
+      options.upgradeDevice &&
+      !req.headers.origin &&
+      !req.headers["sec-fetch-site"] &&
+      !admitted.has(req.socket)
+    ) {
+      for (const [id, secret] of options.clients) {
+        const expected = Buffer.from("Bearer " + secret.slice(0, 32));
+        if (supplied.length !== expected.length || !NodeCrypto.timingSafeEqual(supplied, expected))
+          continue;
+        await options.upgradeDevice(id);
+        if (req.socket.destroyed || options.clients.get(id) !== secret) break;
+        authenticated.set(req.socket, id);
+        admit(req.socket);
+        markConnected(req);
+        res.writeHead(204).end();
+        return;
+      }
+    }
+    res.writeHead(403, { connection: "close" }).end();
   };
   const find = (id: string) => options.active().find((entry) => entry.id === id);
   function allowed(req: NodeHttp.IncomingMessage) {
@@ -138,7 +174,7 @@ export function createDesktopGateway(options: {
       /^\/desktop\/[\w-]+\/api\/device-hub\//.test(req.url ?? "") &&
       (sameOrigin || (!origin && req.headers["sec-fetch-site"] === "same-origin"));
     return (
-      options.clients.has(req.socket.remoteAddress ?? "") &&
+      options.clients.has(identity(req.socket) ?? "") &&
       (assetFrame ||
         deviceViewer ||
         origin === "t3code://app" ||
@@ -147,7 +183,7 @@ export function createDesktopGateway(options: {
     );
   }
   const authorized = (req: NodeHttp.IncomingMessage) => {
-    const secret = options.clients.get(req.socket.remoteAddress ?? "");
+    const secret = options.clients.get(identity(req.socket) ?? "");
     if (!secret) return false;
     const value = Buffer.from(req.headers.authorization ?? "");
     const expected = Buffer.from("Bearer gateway-" + secret);
@@ -169,7 +205,9 @@ export function createDesktopGateway(options: {
       res.end();
     };
     const handle = async () => {
+      if (req.method === "HEAD" && req.url === "/desktop/device") return authenticate(req, res);
       if (!allowed(req)) return fail(403);
+      admit(req.socket);
       // Never reflect an arbitrary web origin.
       res.setHeader(
         "Access-Control-Allow-Origin",
@@ -277,6 +315,7 @@ export function createDesktopGateway(options: {
       socket.destroy();
       return;
     }
+    admit(req.socket);
     socket.on("error", () => socket.destroy());
     const entry = find(match[1]!);
     try {
@@ -336,8 +375,12 @@ export function createDesktopGateway(options: {
   return {
     server,
     connected: (ip: string) => Array.from(connected.values()).includes(ip),
-    disconnect: (ip: string) => {
-      for (const socket of sockets) if (socket.remoteAddress === ip) socket.destroy();
+    address: (id: string) =>
+      Array.from(connected)
+        .reverse()
+        .find(([, device]) => device === id)?.[0].remoteAddress,
+    disconnect: (id: string) => {
+      for (const [socket, device] of admitted) if (device === id) socket.destroy();
     },
     reconcile: () => {
       for (const [socket, entry] of forwards) {

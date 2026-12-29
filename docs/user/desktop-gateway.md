@@ -4,11 +4,11 @@ One pairing link adds the source desktop’s connected T3 environments to a seco
 
 ## Set up the source desktop
 
-For a trusted LAN, open **Settings → Environments → Desktop gateway** in the fork. Select this computer’s private IPv4 address and turn on the gateway. First-time setup uses OpenSSL to create a local certificate. Allow TCP port 47338 from the intended devices and reserve their addresses in DHCP.
+For a trusted LAN, open **Settings → Environments → Desktop gateway** in the fork. Select this computer’s private IPv4 address and turn on the gateway. First-time setup uses OpenSSL to create a local certificate. Allow TCP port 47338 on the trusted LAN. Keep the source address stable. Clients can change IP addresses.
 
-Select **Add device**, enter its name and private IPv4 address, then select **Create link**. Scan the QR code on that device or use **Copy link**. Keep links private. Each grants access to current and future environments, including command execution. Expand **Available environments** to check which hosts are being shared.
+Select **Add device**, enter a unique device name, then select **Create link**. Scan the QR code on that device or use **Copy link**. Keep links private. Each grants access to current and future environments, including command execution. Expand **Available environments** to check which hosts are being shared.
 
-**Show link** displays an existing device’s link. **Regenerate** replaces its discovery key while preserving existing sessions. **Revoke** immediately disconnects that IP and blocks access through this gateway. Revoke any independent host sessions separately. Turning off the gateway disconnects everyone and preserves the list for next time. Changes take effect without restarting.
+**Show link** displays an existing device’s link. **Regenerate** replaces the LAN device key and disconnects the device until it pairs again. **Revoke** immediately disconnects that device and blocks access through this gateway. Revoke any independent host sessions separately. Turning off the gateway disconnects everyone and preserves the list for next time. Changes take effect without restarting.
 
 ## Alternative setup from the command line
 
@@ -16,14 +16,14 @@ For a custom configuration file or Tailscale, choose one of the following networ
 
 ### Local network without Tailscale
 
-Reserve private IPv4 addresses for the source and each client. Allow TCP port 47338 from those clients on your trusted LAN. Keep this port off the public internet. With Node 24 and OpenSSL installed, run the following on the source desktop. Replace the first two addresses with the source's LAN IP and the remaining addresses with each client's Wi-Fi or Ethernet IP.
+Reserve a private IPv4 address for the source. Allow TCP port 47338 from those clients on your trusted LAN. Keep this port off the public internet. With Node 24 and OpenSSL installed, run the following on the source desktop. Replace the first two addresses with the source's LAN IP and the remaining arguments with client names.
 
 ```sh
 node --experimental-transform-types scripts/desktop-gateway.mjs --lan \
-  "$HOME/.t3-desktop-gateway.json" 192.168.2.12 192.168.2.12 192.168.2.21 192.168.2.22
+  "$HOME/.t3-desktop-gateway.json" 192.168.2.12 192.168.2.12 Framework iPhone
 ```
 
-The first address selects the interface. The second goes into the link and can also be a resolvable name such as `bluefin.local`. The command creates a private key and certificate next to the configuration. The fork's iPhone and desktop clients check the certificate fingerprint from the QR code before sending credentials. No system certificate installation is needed. Keep the key private. If a client's IP changes, update its entry in the configuration and restart the source. If you replace the certificate, forget the gateway and remove its saved routes before pairing with the new links.
+The first address selects the interface. The second goes into the link and can also be a resolvable name such as `bluefin.local`. The command creates a private key and certificate next to the configuration. The fork's iPhone and desktop clients check the certificate fingerprint from the QR code before sending credentials. No system certificate installation is needed. Keep the key private. Each link is a reusable bearer credential. Anyone with a copy can use it from any reachable address. Upgrade the host first. Existing IP rules retire automatically when the updated desktop or iPhone app authenticates with its saved key. Until then, older clients still require their configured address. Tailscale mode continues to use tailnet addresses. If you replace the certificate, forget the gateway and remove its saved routes before pairing with the new links.
 
 ### Tailscale
 
@@ -60,7 +60,7 @@ Wait for the environments to connect. Keep the source desktop open while using t
 3. Paste the complete link for the second desktop in the host field. Leave agent access unchecked and select **Add environment**.
 4. Check the environment list and open threads on two different hosts.
 
-The client checks for new hosts on startup, when connectivity returns and about once a minute. Discovery works even if all hosts are offline or already connected directly. Pair again with a replacement link to rotate the saved key without replacing existing sessions. To repair a revoked or expired session, use the pairing action for that specific environment with the current gateway link. To stop discovery on that device, open **Settings → Environments → Desktop gateways** and select **Forget** next to the gateway address. This forgets the key and leaves existing sessions intact. Each host issues the client its own session. The source desktop retains its SSH keys and session credentials. An offline host, an environment reached through another gateway or a session without permission to issue a standard pairing code can be skipped. Previously saved hosts can remain visible offline.
+The client checks for new hosts on startup, when connectivity returns and about once a minute. Discovery works even if all hosts are offline or already connected directly. Pair again with a replacement link to rotate the saved key without replacing existing sessions. To repair a revoked or expired session, use the pairing action for that specific environment with the current gateway link. To stop discovery on that device, open **Settings → Environments → Desktop gateways** and select **Forget** next to the gateway address. This removes the discovery credential and keeps only the transport key needed by existing sessions. Each host issues the client its own session. The source desktop retains its SSH keys and session credentials. An offline host, an environment reached through another gateway or a session without permission to issue a standard pairing code can be skipped. Previously saved hosts can remain visible offline.
 
 ## Pair an iPhone
 

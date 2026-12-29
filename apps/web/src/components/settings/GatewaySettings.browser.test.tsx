@@ -13,14 +13,17 @@ it("shows a private QR only on request and adds another device without restartin
     ready: true,
     error: null,
     environments: [],
-    devices: [{ ip: "192.168.1.6", name: "Phone", connected: true }],
+    devices: [{ id: "phone", legacy: false, ip: "192.168.1.6", name: "Phone", connected: true }],
   };
   let current = state;
   const manage = vi.fn(async (command: GatewayCommand) => {
     if (command.action === "add")
       current = {
         ...current,
-        devices: [...current.devices, { name: command.name, ip: command.ip, connected: false }],
+        devices: [
+          ...current.devices,
+          { id: "laptop", legacy: false, name: command.name, ip: command.ip, connected: false },
+        ],
       };
     return command.action === "status"
       ? current
@@ -40,9 +43,9 @@ it("shows a private QR only on request and adds another device without restartin
   await expect.element(qr).not.toBeInTheDocument();
   await userEvent.click(page.getByRole("button", { name: "Add device" }));
   await userEvent.fill(page.getByPlaceholder("Device name"), "Laptop");
-  await userEvent.fill(page.getByPlaceholder("Device IPv4 address"), "192.168.1.7");
+  await expect.element(page.getByPlaceholder("Device IPv4 address")).not.toBeInTheDocument();
   await userEvent.click(page.getByRole("button", { name: "Create link" }));
-  expect(manage).toHaveBeenCalledWith({ action: "add", ip: "192.168.1.7", name: "Laptop" });
+  expect(manage).toHaveBeenCalledWith({ action: "add", ip: "", name: "Laptop" });
   await expect.element(qr).toBeVisible();
   await expect.element(page.getByText("Laptop")).toBeVisible();
 });

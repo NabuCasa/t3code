@@ -17,10 +17,10 @@ export function makeGatewayBridges() {
   const listeners = new Map<string, Promise<number>>();
   const servers = new Set<NodeNet.Server>();
   const sockets = new Set<NodeNet.Socket>();
-  function open(host: string, pin: string) {
-    if (!isGatewayLanHost(host) || !/^[a-f0-9]{64}$/.test(pin))
+  function open(host: string, pin: string, deviceKey: string) {
+    if (!isGatewayLanHost(host) || !/^[a-f0-9]{32}$/.test(deviceKey) || !/^[a-f0-9]{64}$/.test(pin))
       return Promise.reject(new Error("Invalid gateway"));
-    const id = host + ":" + pin;
+    const id = host + ":" + pin + ":" + deviceKey;
     const cached = listeners.get(id);
     if (cached) return cached;
     const pending = new Promise<number>((resolve, reject) => {
@@ -44,9 +44,24 @@ export function makeGatewayBridges() {
           // Trust only the exact leaf certificate delivered out-of-band in the QR.
           if (peer.getPeerCertificate().fingerprint256?.replaceAll(":", "").toLowerCase() !== pin)
             return close();
-          peer.setTimeout(0);
-          client.pipe(peer);
-          peer.pipe(client);
+          // Authenticate this TLS connection before passing through any HTTP or WebSocket bytes.
+          let reply = "";
+          const accept = (data: Buffer) => {
+            reply += data.toString("latin1");
+            if (reply.length > 4096) return close();
+            if (!reply.includes("\r\n\r\n")) return;
+            if (!reply.startsWith("HTTP/1.1 204 ") || !reply.endsWith("\r\n\r\n")) return close();
+            peer.off("data", accept);
+            peer.setTimeout(0);
+            peer.pipe(client);
+            client.pipe(peer);
+          };
+          peer.on("data", accept);
+          peer.write(
+            "HEAD /desktop/device HTTP/1.1\r\nHost: gateway\r\nAuthorization: Bearer " +
+              deviceKey +
+              "\r\n\r\n",
+          );
         });
       });
       servers.add(server);

@@ -57,7 +57,8 @@ describe("desktop gateway pairing", () => {
       expect(yield* Effect.isFailure(gatewayTransport(lan, undefined, open))).toBe(true);
       expect(yield* Effect.isFailure(gatewayTransport(lan, pin, undefined))).toBe(true);
       expect(yield* Effect.isFailure(gatewayTransport(base, pin, open))).toBe(true);
-      const transport = yield* gatewayTransport(lan, pin, open);
+      expect(yield* Effect.isFailure(gatewayTransport(lan, pin, open))).toBe(true);
+      const transport = yield* gatewayTransport(lan, pin, open, "c".repeat(32));
       const target = gatewayTarget(transport, EnvironmentId.make("two"), "");
       expect(target.wsBaseUrl).toBe("ws://127.0.0.1:43123/desktop/two/ws");
       recordGatewayOrigin(target.httpBaseUrl, "https://host.test");

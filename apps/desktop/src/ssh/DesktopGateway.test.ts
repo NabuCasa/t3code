@@ -19,6 +19,62 @@ async function listen(server: NodeHttp.Server) {
 
 describe("Desktop gateway", () => {
   const secret = "a".repeat(64);
+  it("authenticates each socket independently and retires legacy address access", async () => {
+    const clients = new Map([
+      ["phone", secret],
+      ["desktop", "b".repeat(64)],
+    ]);
+    const legacy = new Map([["127.0.0.1", "phone"]]);
+    const gateway = createDesktopGateway({
+      clients,
+      legacy,
+      active: () => [],
+      upgradeDevice: async (id) => {
+        if (id === "phone") legacy.clear();
+      },
+    });
+    const port = await listen(gateway.server);
+    const phone = new NodeHttp.Agent({ keepAlive: true, maxSockets: 1 });
+    const desktop = new NodeHttp.Agent({ keepAlive: true, maxSockets: 1 });
+    const call = (agent: NodeHttp.Agent | false, deviceKey?: string, discovery = secret) =>
+      new Promise((resolve, reject) => {
+        const req = NodeHttp.request(
+          {
+            host: "127.0.0.1",
+            port,
+            agent,
+            method: deviceKey ? "HEAD" : "POST",
+            path: deviceKey ? "/desktop/device" : "/desktop",
+            headers: { authorization: "Bearer " + (deviceKey ?? "gateway-" + discovery) },
+          },
+          (res) => {
+            res.resume();
+            res.once("end", () => resolve(res.statusCode));
+          },
+        );
+        req.on("error", reject);
+        req.end();
+      });
+    try {
+      expect(await call(false)).toBe(200);
+      expect(await call(false, "f".repeat(32))).toBe(403);
+      expect(await call(phone, secret.slice(0, 32))).toBe(204);
+      expect(await call(false)).toBe(403);
+      expect(await call(phone)).toBe(200);
+      expect(await call(desktop, "b".repeat(32))).toBe(204);
+      expect(await call(desktop)).toBe(403);
+      expect(gateway.address("phone")).toBe("127.0.0.1");
+      clients.delete("phone");
+      gateway.disconnect("phone");
+      await vi.waitFor(() => expect(gateway.connected("phone")).toBe(false));
+      expect(await call(false, secret.slice(0, 32))).toBe(403);
+      expect(await call(desktop, undefined, "b".repeat(64))).toBe(200);
+    } finally {
+      phone.destroy();
+      desktop.destroy();
+      gateway.close();
+    }
+  });
   it("disconnects only a revoked device and rejects its old discovery key", async () => {
     const ip = "127.0.0.1";
     const clients = new Map([[ip, secret]]);

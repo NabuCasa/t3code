@@ -34,10 +34,10 @@ export const installDesktopGateway = Effect.fn("desktop.gateway.install")(functi
   yield* ipc.handle(
     DesktopIpc.makeIpcMethod({
       channel: Channels.OPEN_PINNED_GATEWAY,
-      payload: Schema.Struct({ host: Schema.String, pin: Schema.String }),
+      payload: Schema.Struct({ host: Schema.String, pin: Schema.String, deviceKey: Schema.String }),
       result: Schema.Number,
-      handler: ({ host, pin }) =>
-        Effect.tryPromise({ try: () => bridges.open(host, pin), catch: () => 0 }).pipe(
+      handler: ({ host, pin, deviceKey }) =>
+        Effect.tryPromise({ try: () => bridges.open(host, pin, deviceKey), catch: () => 0 }).pipe(
           Effect.orElseSucceed(() => 0),
         ),
     }),

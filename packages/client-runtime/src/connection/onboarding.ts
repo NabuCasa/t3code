@@ -173,7 +173,7 @@ const preparePairingRegistration = Effect.fn(
   const pin = gateway?.code.split("-")[2];
   const target = gateway
     ? gatewayTarget(
-        yield* gatewayTransport(gateway.base, pin, gateway.open),
+        yield* gatewayTransport(gateway.base, pin, gateway.open, gateway.code.slice(8, 40)),
         gateway.id,
         yield* pairGateway(gateway.base, gateway.code, gateway.id, gateway.open),
       )

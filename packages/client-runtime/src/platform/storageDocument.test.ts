@@ -24,6 +24,7 @@ import {
   EMPTY_CONNECTION_CATALOG_DOCUMENT,
   catalogRoutes,
   setDesktopGateway,
+  gatewayDeviceKey,
   forgetRemovedConnectionsInCatalog,
   lastConnectedRoutesFromCatalog,
   setRoutesInCatalog,
@@ -434,4 +435,18 @@ it("stores discovery without routes, rotates its key and keeps removals through 
   expect(rotated.removedEnvironmentIds).toEqual([]);
   expect(rotated.desktopGateways).toEqual([{ base, code: "new", removed: [ENVIRONMENT_ID] }]);
   expect(setDesktopGateway(rotated, base, null).desktopGateways).toEqual([]);
+});
+
+it("retains only transport access when forgetting a pinned gateway", () => {
+  const base = "https://192.168.1.2:47338",
+    pin = "c".repeat(64);
+  const key = "a".repeat(32),
+    code = "gateway-" + key + "b".repeat(32) + "-" + pin;
+  const saved = setDesktopGateway(EMPTY_CONNECTION_CATALOG_DOCUMENT, base, code);
+  expect(gatewayDeviceKey(saved, base, pin)).toBe(key);
+  expect(gatewayDeviceKey(saved, base, "d".repeat(64))).toBeUndefined();
+  const forgotten = decodeCatalogDocument(setDesktopGateway(saved, base, null));
+  expect(forgotten.desktopGateways).toEqual([]);
+  expect(gatewayDeviceKey(forgotten, base, pin)).toBe(key);
+  expect(JSON.stringify(forgotten)).not.toContain(code);
 });

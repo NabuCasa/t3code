@@ -9,7 +9,11 @@ import type { ConnectionAttemptError } from "./model.ts";
 export class ConnectionCredentialStore extends Context.Service<
   ConnectionCredentialStore,
   {
-    readonly openGateway?: (host: string, pin: string) => Promise<number>;
+    readonly openGateway?: (host: string, pin: string, deviceKey: string) => Promise<number>;
+    readonly gatewayDeviceKey?: (
+      base: string,
+      pin: string,
+    ) => Effect.Effect<string | undefined, ConnectionAttemptError>;
     readonly gateways?: Effect.Effect<
       NonNullable<ConnectionCatalogDocument["desktopGateways"]>,
       ConnectionAttemptError

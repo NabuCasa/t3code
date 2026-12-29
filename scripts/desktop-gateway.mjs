@@ -23,7 +23,8 @@ if (
   !key?.startsWith("/") ||
   !devices.length ||
   new Set([host, ...devices]).size !== devices.length + 1 ||
-  ![host, ...devices].every(
+  (lan && !devices.every((name) => name.trim() && name.length <= 64 && !/[\p{Cc}]/u.test(name))) ||
+  !(lan ? [host] : [host, ...devices]).every(
     (ip) => NodeNet.isIPv4(ip) && (lan ? isGatewayLanHost(ip) : isSharedAddressSpaceHost(ip)),
   ) ||
   !(lan
@@ -31,7 +32,7 @@ if (
     : /^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/.test(dns))
 ) {
   throw new Error(
-    "Usage: desktop-gateway.mjs [--lan] CONFIG_PATH HOST_IP DNS_NAME_OR_IP [TAILSCALE_CERT TAILSCALE_KEY] CLIENT_IP ...",
+    "Usage: desktop-gateway.mjs [--lan] CONFIG_PATH HOST_IP DNS_NAME_OR_IP [TAILSCALE_CERT TAILSCALE_KEY] DEVICE_NAME_OR_TAILSCALE_IP ...",
   );
 }
 let suffix = "";
@@ -69,16 +70,19 @@ if (lan) {
     NodeFS.rmSync(dir, { recursive: true, force: true });
   }
 }
-const clients = devices.map((ip) => ({ ip, secret: NodeCrypto.randomBytes(32).toString("hex") }));
+const clients = devices.map((ip) => ({
+  ...(lan ? { id: NodeCrypto.randomUUID(), name: ip } : { ip }),
+  secret: NodeCrypto.randomBytes(32).toString("hex"),
+}));
 NodeFS.writeFileSync(file, JSON.stringify({ host, cert, key, clients }), {
   mode: 0o600,
   flag: "wx",
 });
-for (const { ip, secret } of clients) {
+for (const { ip, name, secret } of clients) {
   const link = "https://" + dns + ":47338/#token=gateway-" + secret + suffix;
   process.stdout.write(
     "\nPrivate pairing link for " +
-      ip +
+      (name ?? ip) +
       " only. Paste in Remote link or scan on mobile.\n" +
       link +
       "\n",

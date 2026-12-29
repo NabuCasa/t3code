@@ -153,7 +153,17 @@ const makeBearerBroker = Effect.fn("clientRuntime.connection.broker.makeBearer")
     );
     const endpoint = profile.gatewayPin
       ? gatewayTarget(
-          yield* gatewayTransport(profile.httpBaseUrl, profile.gatewayPin, credentials.openGateway),
+          yield* gatewayTransport(
+            profile.httpBaseUrl,
+            profile.gatewayPin,
+            credentials.openGateway,
+            credentials.gatewayDeviceKey
+              ? yield* credentials.gatewayDeviceKey(
+                  new URL(profile.httpBaseUrl).origin,
+                  profile.gatewayPin,
+                )
+              : undefined,
+          ),
           target.environmentId,
           "",
         )

@@ -41,6 +41,7 @@ export const gatewayTransport = Effect.fn("desktopGateway.transport")(function* 
   base: string,
   pin: string | undefined,
   open: OpenGateway,
+  deviceKey?: string,
 ) {
   if (!gatewayAddress(base)) return yield* gatewayError();
   const url = new URL(base);
@@ -48,9 +49,16 @@ export const gatewayTransport = Effect.fn("desktopGateway.transport")(function* 
     if (pin !== undefined) return yield* gatewayError();
     return url.origin;
   }
-  if (!pin || !/^[a-f0-9]{64}$/.test(pin) || !open) return yield* gatewayError();
+  if (
+    !pin ||
+    !/^[a-f0-9]{64}$/.test(pin) ||
+    !open ||
+    !deviceKey ||
+    !/^[a-f0-9]{32}$/.test(deviceKey)
+  )
+    return yield* gatewayError();
   const port = yield* Effect.tryPromise({
-    try: () => open(url.hostname, pin),
+    try: () => open(url.hostname, pin, deviceKey),
     catch: gatewayError,
   });
   if (!Number.isInteger(port) || port < 1024 || port > 65535) return yield* gatewayError();
@@ -59,7 +67,7 @@ export const gatewayTransport = Effect.fn("desktopGateway.transport")(function* 
 const post = Effect.fn("desktopGateway.post")(
   function* (base: string, code: string, path: string, open?: OpenGateway) {
     if (!gatewayAddress(base) || !gatewayCode.test(code)) return yield* gatewayError();
-    const transport = yield* gatewayTransport(base, code.split("-")[2], open);
+    const transport = yield* gatewayTransport(base, code.split("-")[2], open, code.slice(8, 40));
     const client = yield* HttpClient.HttpClient;
     const reply = yield* client.post(new URL("/desktop" + path, transport), {
       headers: { authorization: "Bearer " + code.slice(0, 72) },

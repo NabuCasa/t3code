@@ -24,7 +24,8 @@ const settings = Schema.fromJsonString(
     enabled: Schema.optionalKey(Schema.Boolean),
     clients: Schema.Array(
       Schema.Struct({
-        ip: Schema.String,
+        ip: Schema.optionalKey(Schema.String),
+        id: Schema.optionalKey(Schema.String),
         secret: Schema.String,
         name: Schema.optionalKey(Schema.String),
       }),
@@ -83,6 +84,33 @@ export async function makeGatewayManager(
   network = { addresses: localAddresses, listen: listenForGateway },
 ) {
   const clients = new Map<string, string>();
+  const legacy = new Map<string, string>();
+  const deviceId = (device: Settings["clients"][number]) => device.id ?? device.ip ?? "";
+  let queue = Promise.resolve();
+  function serialize<A>(job: () => Promise<A>) {
+    const next = queue.then(job);
+    queue = next.then(
+      () => {},
+      () => {},
+    );
+    return next;
+  }
+  // Retire an older LAN client's IP rule on the first authenticated TLS connection.
+  function upgradeDevice(id: string) {
+    if (!config?.clients.some((c) => deviceId(c) === id && c.ip)) return Promise.resolve();
+    return serialize(async () => {
+      if (closed || !config || !config.clients.some((c) => deviceId(c) === id && c.ip)) return;
+      const value = {
+        ...config,
+        clients: config.clients.map((c) =>
+          deviceId(c) === id ? { id, secret: c.secret, name: c.name ?? c.ip ?? id } : c,
+        ),
+      };
+      await save(value);
+      gateway?.disconnect(id);
+      apply(value);
+    });
+  }
   let config: Settings | undefined;
   let original: string | undefined;
   let gateway: ReturnType<typeof createDesktopGateway> | undefined;
@@ -104,8 +132,13 @@ export async function makeGatewayManager(
     if (
       !NodeNet.isIPv4(value.host) ||
       (!isGatewayLanHost(value.host) && !isSharedAddressSpaceHost(value.host)) ||
-      new Set(value.clients.map((c) => c.ip)).size !== value.clients.length ||
-      !value.clients.every((c) => validGateway(value.host, c.ip, c.secret))
+      new Set(value.clients.map(deviceId)).size !== value.clients.length ||
+      new Set(value.clients.map((c) => c.secret.slice(0, 32))).size !== value.clients.length ||
+      !value.clients.every((c) =>
+        c.ip
+          ? validGateway(value.host, c.ip, c.secret)
+          : isGatewayLanHost(value.host) && !!c.id && /^[a-f0-9]{64}$/.test(c.secret),
+      )
     )
       throw new Error("Invalid gateway");
     const tls = {
@@ -128,7 +161,13 @@ export async function makeGatewayManager(
         ? "https://" + dns + ":47338"
         : "";
     suffix = lan ? "-" + leaf.fingerprint256.replaceAll(":", "").toLowerCase() : "";
-    return createDesktopGateway({ tls, clients, active });
+    return createDesktopGateway({
+      tls,
+      clients,
+      active,
+      legacy,
+      ...(lan ? { upgradeDevice } : {}),
+    });
   }
   function apply(value: Settings, server?: ReturnType<typeof createDesktopGateway>) {
     config = value;
@@ -137,13 +176,17 @@ export async function makeGatewayManager(
       error = null;
       return;
     }
-    for (const ip of clients.keys()) {
-      if (!value.clients.some((c) => c.ip === ip)) {
-        clients.delete(ip);
-        gateway?.disconnect(ip);
+    for (const [id, secret] of clients) {
+      if (!value.clients.some((c) => deviceId(c) === id && c.secret === secret)) {
+        clients.delete(id);
+        gateway?.disconnect(id);
       }
     }
-    for (const device of value.clients) clients.set(device.ip, device.secret);
+    legacy.clear();
+    for (const c of value.clients) {
+      clients.set(deviceId(c), c.secret);
+      if (c.ip) legacy.set(c.ip, deviceId(c));
+    }
     if (server) {
       gateway = server;
       stop = network.listen(server.server, value.host, (code) => {
@@ -175,9 +218,11 @@ export async function makeGatewayManager(
       environments: ready ? active().map((r) => r.id) : [],
       devices:
         config?.clients.map((c) => ({
-          ip: c.ip,
+          id: deviceId(c),
+          ip: gateway?.address(deviceId(c)) ?? c.ip ?? "",
+          legacy: !!c.ip,
           name: c.name ?? "",
-          connected: gateway?.connected(c.ip) ?? false,
+          connected: gateway?.connected(deviceId(c)) ?? false,
         })) ?? [],
       ...(link ? { link } : {}),
     };
@@ -219,11 +264,12 @@ export async function makeGatewayManager(
       return snapshot();
     }
     if (!config) throw new Error("No gateway");
-    const ip = command.ip;
-    const device = config.clients.find((c) => c.ip === ip);
+    const lan = isGatewayLanHost(config.host);
+    const id = command.action === "add" ? (lan ? NodeCrypto.randomUUID() : command.ip) : command.id;
+    const device = config.clients.find((c) => deviceId(c) === id);
     if (command.action === "revoke") {
       if (!device) throw new Error("Unknown device");
-      const value = { ...config, clients: config.clients.filter((c) => c.ip !== ip) };
+      const value = { ...config, clients: config.clients.filter((c) => deviceId(c) !== id) };
       await save(value);
       apply(value);
       return snapshot();
@@ -236,18 +282,24 @@ export async function makeGatewayManager(
     if (command.action === "add" ? !!device : !device) throw new Error("Invalid device");
     const name = command.action === "add" ? command.name.trim() : (device?.name ?? "");
     const secret = NodeCrypto.randomBytes(32).toString("hex");
-    if (name.length > 64 || !validGateway(config.host, ip, secret))
+    if (
+      name.length > 64 ||
+      (lan
+        ? command.action === "add" && (!name || config.clients.some((c) => c.name === name))
+        : !validGateway(config.host, id, secret))
+    )
       throw new Error("Invalid device");
     const value = {
       ...config,
-      clients: [...config.clients.filter((c) => c.ip !== ip), { ip, secret, name }],
+      clients: [
+        ...config.clients.filter((c) => deviceId(c) !== id),
+        { ...(lan ? { id } : { ip: id }), secret, name },
+      ],
     };
     await save(value);
     apply(value);
     return snapshot(origin + "/#token=gateway-" + secret + suffix);
   }
-  // Serialize mutations across IPC calls, including async persistence and certificate setup.
-  let queue = Promise.resolve();
   return {
     status,
     reconcile: () => gateway?.reconcile(),
@@ -255,13 +307,6 @@ export async function makeGatewayManager(
       closed = true;
       shutdown();
     },
-    run: (command: GatewayCommand) => {
-      const next = queue.then(() => execute(command));
-      queue = next.then(
-        () => {},
-        () => {},
-      );
-      return next;
-    },
+    run: (command: GatewayCommand) => serialize(() => execute(command)),
   };
 }

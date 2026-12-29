@@ -1154,7 +1154,7 @@ export const GatewayCommand = Schema.Union([
   Schema.Struct({ action: Schema.Literal("enable"), host: Schema.String }),
   Schema.Struct({ action: Schema.Literal("disable") }),
   Schema.Struct({ action: Schema.Literal("add"), ip: Schema.String, name: Schema.String }),
-  Schema.Struct({ action: Schema.Literals(["show", "rotate", "revoke"]), ip: Schema.String }),
+  Schema.Struct({ action: Schema.Literals(["show", "rotate", "revoke"]), id: Schema.String }),
 ]);
 export type GatewayCommand = typeof GatewayCommand.Type;
 export const GatewayState = Schema.Struct({
@@ -1165,7 +1165,13 @@ export const GatewayState = Schema.Struct({
   error: Schema.NullOr(Schema.String),
   environments: Schema.Array(Schema.String),
   devices: Schema.Array(
-    Schema.Struct({ ip: Schema.String, name: Schema.String, connected: Schema.Boolean }),
+    Schema.Struct({
+      id: Schema.String,
+      legacy: Schema.Boolean,
+      ip: Schema.String,
+      name: Schema.String,
+      connected: Schema.Boolean,
+    }),
   ),
   link: Schema.optionalKey(Schema.String),
 });
@@ -1227,7 +1233,7 @@ export interface DesktopBridge {
   getLocalEnvironmentBearerToken: (rejectedToken?: string) => Promise<string>;
   getClientSettings: () => Promise<ClientSettings | null>;
   setClientSettings: (settings: ClientSettings) => Promise<void>;
-  openPinnedGateway?: (host: string, pin: string) => Promise<number>;
+  openPinnedGateway?: (host: string, pin: string, deviceKey: string) => Promise<number>;
   gatewayRoutes?: (
     routes: ReadonlyArray<{ id: EnvironmentId; base: string; ssh: boolean }> | null,
   ) => Promise<{ configured: boolean; ready: boolean; bindError: string | null }>;
