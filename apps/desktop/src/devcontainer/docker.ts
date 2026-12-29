@@ -1259,7 +1259,10 @@ export async function attach(
 export T3CODE_HOME="$HOME/.t3"
 ${Runtime.pairingRunner(!!forward.upgradeRetry)}
 if ! message=$("$runner" project add "$PWD" 2>&1); then
-  case "$message" in *ProjectAlreadyExistsError*) ;; *) echo "Could not add the container workspace." >&2; exit 1;; esac
+  case "$message" in
+    *ProjectAlreadyExistsError*|*"An active project already exists for '"*) ;;
+    *) echo "Could not add the container workspace." >&2; exit 1;;
+  esac
 fi
 "$runner" auth pairing create --ttl 2m --label "T3 Desktop devcontainer" --json
 `,

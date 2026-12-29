@@ -187,7 +187,7 @@ ${input}`,
 set -eu
 test "$T3CODE_MCP_GUEST" = 1
 case "$1 $2" in
-  "project add") touch "$HOME/added";;
+  "project add") touch "$HOME/added"; echo "An active project already exists for '$PWD'." >&2; exit 1;;
   "auth pairing") test -f "$HOME/added" && echo '{"credential":"retained"}';;
   *) exit 1;;
 esac`,
