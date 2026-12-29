@@ -122,6 +122,21 @@ export async function guestArchive() {
   return archive;
 }
 
+const guestEnvironment = `export T3CODE_MCP_GUEST=1
+${NodeProcess.env.T3CODE_DISABLE_TAILSCALE === "1" ? "export T3CODE_DISABLE_TAILSCALE=1" : ""}`;
+
+// run-t3.sh is already staged for the next build. Until the server switches,
+// database commands must use the build that owns the current schema.
+export function pairingRunner(deferred: boolean) {
+  if (!deferred) return 'runner="$HOME/.t3/ssh-launch/devcontainer/run-t3.sh"';
+  return `${guestEnvironment}
+pid=$(cat "$HOME/.t3/ssh-launch/devcontainer/pid")
+case "$pid" in ''|*[!0-9]*) exit 1;; esac
+runner=$(readlink "/proc/$pid/exe")
+root=$(cd "$HOME/.t3/runtime/pilot" && pwd -P)
+case "$runner" in "$root"/*/t3) ;; *) echo "Cannot locate the running guest build. Retry attachment." >&2; exit 1;; esac`;
+}
+
 export async function install(target: DesktopDevcontainer, version: string, forceUpgrade = false) {
   const archive = await guestArchive();
   digest ??= archiveDigest(archive).catch((error) => {
@@ -167,8 +182,7 @@ mv -T "$tmp" "$dest"`,
   return launch.replace(
     original,
     () => `#!/bin/sh
-export T3CODE_MCP_GUEST=1
-${NodeProcess.env.T3CODE_DISABLE_TAILSCALE === "1" ? "export T3CODE_DISABLE_TAILSCALE=1" : ""}
+${guestEnvironment}
 exec ${dir}/t3 "$@"`,
   );
 }

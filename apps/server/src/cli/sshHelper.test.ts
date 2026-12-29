@@ -44,10 +44,12 @@ it("only permits an automatic upgrade with readable, idle projections", async ()
         ('live', 'provider_native', 'completed');
     `);
     assert.isFalse(await guestHasWork(file));
-    db.exec(
-      "UPDATE orchestration_v2_projection_subagents SET status = 'running' WHERE thread_id = 'live'",
-    );
-    assert.isTrue(await guestHasWork(file));
+    for (const status of ["pending", "running", "waiting", "completed"]) {
+      db.prepare(
+        "UPDATE orchestration_v2_projection_subagents SET status = ? WHERE thread_id = 'live'",
+      ).run(status);
+      assert.equal(await guestHasWork(file), status !== "completed");
+    }
   } finally {
     db.close();
     NodeFS.rmSync(dir, { recursive: true, force: true });

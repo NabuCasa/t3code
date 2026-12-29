@@ -217,7 +217,7 @@ export async function guestHasWork(runtimeFile: string) {
         -- Native agents can outlive the parent run without a pending task.
         SELECT 1 FROM orchestration_v2_projection_subagents AS agent
         JOIN orchestration_v2_projection_threads AS owner ON owner.thread_id = agent.thread_id
-        WHERE agent.origin = 'provider_native' AND agent.status = 'running'
+        WHERE agent.origin = 'provider_native' AND agent.status IN ('pending','running','waiting')
           AND owner.deleted_at IS NULL AND owner.archived_at IS NULL
         LIMIT 1
       `)

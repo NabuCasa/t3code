@@ -148,6 +148,60 @@ describe("devcontainer discovery", () => {
       NodeModule.syncBuiltinESMExports();
     }
   });
+  it.skipIf(NodeProcess.platform === "win32")(
+    "pairs through the retained guest while the staged CLI needs migrations",
+    async () => {
+      const home = await NodeFSP.mkdtemp("/tmp/t3-pair-");
+      const state = home + "/.t3/ssh-launch/devcontainer";
+      const retained = home + "/.t3/runtime/pilot/old";
+      const docker = mockRunningContainer();
+      using _boxes = vi.spyOn(Runtime, "sandboxes").mockResolvedValue([]);
+      using _archive = vi.spyOn(Runtime, "guestArchive").mockResolvedValue("archive");
+      using _install = vi.spyOn(Runtime, "install").mockResolvedValue("launch");
+      using _probe = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(async () => Response.json({ environmentId: "guest" }));
+      using _execute = vi
+        .spyOn(Runtime, "execute")
+        .mockResolvedValueOnce('{"remotePort":3773,"upgradePending":true}')
+        .mockImplementation(async (_target, _args, input) =>
+          NodeChildProcess.execFileSync("sh", ["-s"], {
+            encoding: "utf8",
+            env: { HOME: home },
+            input: `readlink() { test "$1" = /proc/42/exe && echo "${retained}/t3"; }
+${input}`,
+          }),
+        );
+      try {
+        await NodeFSP.mkdir(state, { recursive: true });
+        await NodeFSP.mkdir(retained, { recursive: true });
+        await NodeFSP.writeFile(state + "/pid", "42");
+        await NodeFSP.writeFile(
+          state + "/run-t3.sh",
+          "#!/bin/sh\necho 'Pending migrations' >&2; exit 1",
+          { mode: 0o700 },
+        );
+        await NodeFSP.writeFile(
+          retained + "/t3",
+          `#!/bin/sh
+set -eu
+test "$T3CODE_MCP_GUEST" = 1
+case "$1 $2" in
+  "project add") touch "$HOME/added";;
+  "auth pairing") test -f "$HOME/added" && echo '{"credential":"retained"}';;
+  *) exit 1;;
+esac`,
+          { mode: 0o700 },
+        );
+        expect((await attach(row.id, "0.1.18")).pairingCode).toBe("retained");
+      } finally {
+        closeAll();
+        docker.mockRestore();
+        NodeModule.syncBuiltinESMExports();
+        await NodeFSP.rm(home, { recursive: true, force: true });
+      }
+    },
+  );
   it.each([true, false])(
     "rechecks deferred guests without starting Docker (force %s)",
     async (force) => {

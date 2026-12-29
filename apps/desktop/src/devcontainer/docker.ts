@@ -744,8 +744,6 @@ export async function restoreRoutes(raw: string, version: string, stateDir: stri
   }
 }
 
-const runner = '"$HOME/.t3/ssh-launch/devcontainer/run-t3.sh"';
-
 // Only foreground thread actions may start a stopped container. Passive
 // catalog reads, probes and WebSocket retries all use ensureRunning directly.
 export function wakeDevcontainer(hosts: readonly string[]): Promise<boolean> {
@@ -1257,10 +1255,11 @@ export async function attach(
       ["sh", "-s", "--"],
       `set -eu
 export T3CODE_HOME="$HOME/.t3"
-if ! message=$(${runner} project add "$PWD" 2>&1); then
+${Runtime.pairingRunner(!!forward.upgradeRetry)}
+if ! message=$("$runner" project add "$PWD" 2>&1); then
   case "$message" in *ProjectAlreadyExistsError*) ;; *) echo "Could not add the container workspace." >&2; exit 1;; esac
 fi
-${runner} auth pairing create --ttl 2m --label "T3 Desktop devcontainer" --json
+"$runner" auth pairing create --ttl 2m --label "T3 Desktop devcontainer" --json
 `,
     );
     const { credential } = JSON.parse(result);
