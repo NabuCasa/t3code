@@ -5,6 +5,7 @@ import * as NodeHttp from "node:http";
 import type * as NodeNet from "node:net";
 
 import { assert, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as NodeFS from "node:fs";
@@ -26,7 +27,7 @@ it("only permits an automatic upgrade with readable, idle projections", async ()
       CREATE TABLE orchestration_v2_projection_provider_sessions(provider_session_id TEXT PRIMARY KEY, status TEXT);
       CREATE TABLE orchestration_v2_projection_provider_session_bindings(provider_session_id TEXT, thread_id TEXT);
       CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY, deleted_at TEXT, archived_at TEXT, active_provider_thread_id TEXT);
-      CREATE TABLE orchestration_v2_projection_subagents(thread_id TEXT, origin TEXT, status TEXT, provider_thread_id TEXT, run_id TEXT);
+      CREATE TABLE orchestration_v2_projection_subagents(thread_id TEXT, origin TEXT, status TEXT, provider_thread_id TEXT, run_id TEXT, child_thread_id TEXT);
       INSERT INTO orchestration_v2_projection_threads VALUES
         ('live', NULL, NULL, 'active'), ('deleted', 'yesterday', NULL, NULL), ('archived', NULL, 'yesterday', NULL);
     `);
@@ -102,10 +103,12 @@ it("only permits an automatic upgrade with readable, idle projections", async ()
       const exited = NodeEvents.EventEmitter.once(child, "exit");
       try {
         await NodeEvents.EventEmitter.once(child.stdout, "data");
+        vi.stubEnv("T3CODE_PORT_DISCOVERY", "0");
         assert.isTrue(await guestHasWork(file, process.ppid));
         // A CLI launched directly by the server isn't an agent-started dev server.
         assert.isFalse(await guestHasWork(file, process.pid));
       } finally {
+        vi.unstubAllEnvs();
         child.kill();
         await exited;
       }
@@ -172,6 +175,34 @@ it("only permits an automatic upgrade with readable, idle projections", async ()
       assert.equal(await guestHasWork(file), status !== "stopped" && status !== "error", status);
     }
 
+    // Native children inherit the ancestor session without a direct binding.
+    db.exec(`
+      INSERT INTO orchestration_v2_projection_threads VALUES
+        ('child',NULL,NULL,'pt-child'), ('grandchild',NULL,NULL,'pt-grandchild');
+      INSERT INTO orchestration_v2_projection_provider_sessions VALUES ('native','ready');
+      INSERT INTO orchestration_v2_projection_provider_session_bindings VALUES ('native','live'),('native','other');
+      INSERT INTO orchestration_v2_projection_provider_threads VALUES
+        ('child','{}','pt-child','native'), ('grandchild','{}','pt-grandchild','native');
+      INSERT INTO orchestration_v2_projection_subagents VALUES
+        ('live','provider_native','completed','pt-child','parent','child'),
+        ('child','provider_native','completed','pt-grandchild',NULL,'grandchild');
+      INSERT INTO orchestration_v2_projection_runs VALUES ('child-run','completed','grandchild',1,'pt-grandchild');
+      INSERT INTO orchestration_v2_projection_turn_items VALUES
+        ('grandchild','child-run','command_execution','running','{}','pt-grandchild');
+    `);
+    assert.isTrue(await guestHasWork(file));
+    db.exec(
+      "UPDATE orchestration_v2_projection_subagents SET origin='app_owned' WHERE child_thread_id='child'",
+    );
+    assert.isFalse(await guestHasWork(file));
+    db.exec(
+      "UPDATE orchestration_v2_projection_subagents SET origin='provider_native' WHERE child_thread_id='child'",
+    );
+    db.exec(
+      "DELETE FROM orchestration_v2_projection_provider_session_bindings WHERE provider_session_id='native' AND thread_id='live'",
+    );
+    assert.isFalse(await guestHasWork(file));
+
     // A rollback ends stale background work unless the active provider kept it.
     db.exec(`
       INSERT INTO orchestration_v2_projection_runs(run_id,status,thread_id,ordinal) VALUES ('latest','rolled_back','live',2);
@@ -189,7 +220,7 @@ it("only permits an automatic upgrade with readable, idle projections", async ()
     );
     assert.isFalse(await guestHasWork(file));
     db.exec(
-      `INSERT INTO orchestration_v2_projection_subagents VALUES ('live','provider_native','running','previous',NULL)`,
+      `INSERT INTO orchestration_v2_projection_subagents VALUES ('live','provider_native','running','previous',NULL,NULL)`,
     );
     assert.isTrue(await guestHasWork(file));
     db.exec("UPDATE orchestration_v2_projection_subagents SET status='completed'");

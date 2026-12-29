@@ -266,7 +266,22 @@ export async function guestHasWork(runtimeFile: string, serverPid?: number) {
             JOIN orchestration_v2_projection_provider_session_bindings AS binding
               ON binding.provider_session_id = session.provider_session_id
             WHERE session.provider_session_id = provider.provider_session_id
-              AND binding.thread_id = owner.thread_id
+              -- Native children inherit a binding even after their parent's turn ends.
+              AND binding.thread_id IN (
+                WITH RECURSIVE ancestors(thread_id) AS (
+                  SELECT owner.thread_id
+                  UNION
+                  SELECT agent.thread_id FROM ancestors
+                  JOIN orchestration_v2_projection_subagents AS agent
+                    ON agent.child_thread_id = ancestors.thread_id
+                  JOIN orchestration_v2_projection_provider_threads AS child
+                    ON child.provider_thread_id = agent.provider_thread_id
+                    AND child.thread_id = agent.child_thread_id
+                  WHERE agent.origin = 'provider_native'
+                    AND child.provider_session_id = provider.provider_session_id
+                )
+                SELECT thread_id FROM ancestors
+              )
               AND session.status NOT IN ('stopped', 'error')
           ))
           AND CASE

@@ -704,12 +704,13 @@ const isCommandNotFound = (error: ProcessRunner.ProcessSpawnError): boolean =>
 const makeScanner = Effect.fn("PortDiscovery.make")(function* (
   serverPid: number,
   shouldPoll: Effect.Effect<boolean>,
+  purpose: "preview" | "upgrade",
 ) {
   const processRunner = yield* ProcessRunner.ProcessRunner;
   const fileSystem = yield* FileSystem.FileSystem;
   const hostPlatform = yield* HostProcess.Platform;
   const hostEnvironment = yield* HostProcess.Environment;
-  const listenerDiscovery = hostEnvironment[PORT_DISCOVERY_ENV] !== "0";
+  const listenerDiscovery = purpose === "upgrade" || hostEnvironment[PORT_DISCOVERY_ENV] !== "0";
   const httpClient = (yield* HttpClient.HttpClient).pipe(HttpClient.withScope);
   const processLauncher = yield* ProcessLauncher.ProcessLauncher;
   const stateRef = yield* Ref.make<ScannerState>({
@@ -1803,7 +1804,7 @@ const makeScanner = Effect.fn("PortDiscovery.make")(function* (
 /** @public */
 export const make = Effect.gen(function* () {
   const policy = yield* BackgroundPolicy.BackgroundPolicy;
-  return yield* makeScanner(process.pid, policy.shouldRunOpportunisticWork);
+  return yield* makeScanner(process.pid, policy.shouldRunOpportunisticWork, "preview");
 });
 
 // The upgrade helper runs outside the guest server. Classify agent processes
@@ -1813,7 +1814,7 @@ export const hasGuestAgentServer = (
   threads: ReadonlySet<ThreadId>,
   launcherPid: number | undefined,
 ) =>
-  makeScanner(serverPid, Effect.succeed(false)).pipe(
+  makeScanner(serverPid, Effect.succeed(false), "upgrade").pipe(
     Effect.flatMap((scanner) => scanner.hasAgentServerForThreads(threads)),
     Effect.provideService(ProcessLauncher.ProcessLauncher, {
       currentPid: Effect.succeed(launcherPid),
