@@ -1330,18 +1330,13 @@ const makeScanner = Effect.fn("PortDiscovery.make")(function* (
     return terminalOwners;
   };
 
-  const emptyUnixScanResult = (): {
-    readonly listeners: ReadonlyArray<DiscoveredLocalServer>;
-    readonly owners: ReadonlyMap<number, ServerOwner>;
-  } => ({ listeners: [], owners: new Map() });
-
   const scanUnixListeners = Effect.fnUntraced(function* (
     resolveOwners: (pids: ReadonlyArray<number>) => Effect.Effect<ReadonlyMap<number, ServerOwner>>,
   ) {
     const fromProc = yield* scanProcListeners(resolveOwners);
     if (fromProc !== null) return fromProc;
     const recoverLsofProbeFailure = recoverProcessProbeFailure("lsof");
-    if (yield* Ref.get(lsofMissingRef)) return emptyUnixScanResult();
+    if (yield* Ref.get(lsofMissingRef)) return null;
     const lsofResult = yield* processRunner
       .run({
         ...LSOF_PROBE,
@@ -1354,12 +1349,15 @@ const makeScanner = Effect.fn("PortDiscovery.make")(function* (
         Effect.flatMap((result) =>
           result.code === SHELL_COMMAND_NOT_FOUND
             ? Ref.set(lsofMissingRef, true).pipe(Effect.as(null))
-            : resolveOwners(lsofProcessIds(result.stdout)).pipe(
-                Effect.map((owners) => ({
-                  listeners: parseLsofOutput(result.stdout, owners),
-                  owners,
-                })),
-              ),
+            : purpose === "upgrade" &&
+                (result.code !== 0 || result.stdoutTruncated || result.timedOut)
+              ? Effect.succeed(null)
+              : resolveOwners(lsofProcessIds(result.stdout)).pipe(
+                  Effect.map((owners) => ({
+                    listeners: parseLsofOutput(result.stdout, owners),
+                    owners,
+                  })),
+                ),
         ),
         Effect.catchTags({
           ProcessSpawnError: (error) =>
@@ -1373,11 +1371,9 @@ const makeScanner = Effect.fn("PortDiscovery.make")(function* (
         }),
       );
     if (lsofResult !== null) return lsofResult;
-    // A missing lsof makes a bounded, partial /proc owner walk the only available discovery.
-    const withoutLsof = (yield* Ref.get(lsofMissingRef))
-      ? yield* scanProcListeners(resolveOwners)
-      : null;
-    return withoutLsof ?? emptyUnixScanResult();
+    // Only previews can use a partial descriptor walk after the full scan failed.
+    if (purpose === "upgrade") return null;
+    return (yield* Ref.get(lsofMissingRef)) ? yield* scanProcListeners(resolveOwners) : null;
   });
 
   // Routine polling helpers share operation/probe spans instead of tracing every tick.
@@ -1421,8 +1417,8 @@ const makeScanner = Effect.fn("PortDiscovery.make")(function* (
         yield* probeWebServers(listeners ?? [], configuredUrls),
       );
     }
-    const { listeners } = yield* scanUnixListeners(resolveOwners);
-    return yield* probeWebServers(listeners, configuredUrls);
+    const scan = yield* scanUnixListeners(resolveOwners);
+    return yield* probeWebServers(scan?.listeners ?? [], configuredUrls);
   });
 
   const clearOwnerCaches = Effect.gen(function* () {
@@ -1456,13 +1452,15 @@ const makeScanner = Effect.fn("PortDiscovery.make")(function* (
                 Effect.orElseSucceed(() => null),
                 Effect.flatMap((listeners) =>
                   listeners === null
-                    ? Effect.succeed(new Map<number, ServerOwner>())
+                    ? Effect.succeed(null)
                     : resolveOwners([
                         ...new Set(listeners.flatMap(({ pid }) => (pid === null ? [] : [pid]))),
                       ]),
                 ),
               )
-            : (yield* scanUnixListeners(resolveOwners)).owners;
+            : (yield* scanUnixListeners(resolveOwners))?.owners;
+        if (owners == null) return purpose === "upgrade";
+        if (purpose === "upgrade" && requestedAgentScan !== request) return true;
         return [...owners.values()].some(
           (owner) =>
             owner.terminal === null && owner.agent != null && threadIds.has(owner.agent.threadId),
@@ -1809,7 +1807,7 @@ export const make = Effect.gen(function* () {
 
 // The upgrade helper runs outside the guest server. Classify agent processes
 // relative to that server and do a single scan without starting a poll loop.
-export const hasGuestAgentServer = (
+export const guestMayHaveAgentServer = (
   serverPid: number,
   threads: ReadonlySet<ThreadId>,
   launcherPid: number | undefined,
@@ -1820,7 +1818,7 @@ export const hasGuestAgentServer = (
       currentPid: Effect.succeed(launcherPid),
     }),
     Effect.scoped,
-    Effect.provide([ProcessRunner.layer, FetchHttpClient.layer]),
+    Effect.provide(FetchHttpClient.layer),
   );
 
 export const layer = Layer.effect(PortDiscovery, make);

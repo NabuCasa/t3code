@@ -9,6 +9,7 @@ import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Argument from "effect/cli/Argument";
@@ -17,6 +18,7 @@ import * as Command from "effect/cli/Command";
 import packageJson from "../../package.json" with { type: "json" };
 import { compareExactServiceVersions, isExactServiceVersion } from "../cloud/serviceProtocol.ts";
 import * as DesktopUpdateMarker from "../desktopUpdate/DesktopUpdateMarker.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import { ownerElsewhere } from "../serverOwnerMachine.ts";
 import { serviceLauncherIsServing, stateDirOwned } from "../serviceLauncher.ts";
 
@@ -314,10 +316,10 @@ export async function guestHasWork(runtimeFile: string, serverPid?: number) {
           .map((row) => ThreadId.make(String(row.thread_id))),
       );
       if (threads.size === 0) return false;
-      const { hasGuestAgentServer } = await import("../preview/PortScanner.ts");
+      const { guestMayHaveAgentServer } = await import("../preview/PortScanner.ts");
       const listening = await Effect.runPromise(
-        hasGuestAgentServer(serverPid, threads, guestLauncherPid(serverPid)).pipe(
-          Effect.provide(NodeServices.layer),
+        guestMayHaveAgentServer(serverPid, threads, guestLauncherPid(serverPid)).pipe(
+          Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(NodeServices.layer))),
         ),
       );
       // A new turn can start while the kernel's listener table is being scanned.
