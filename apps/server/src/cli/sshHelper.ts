@@ -6,6 +6,8 @@ import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -192,27 +194,29 @@ function compatibleGuest(pid: number, runtimeFile: string) {
 }
 // Read the live projections even for guests that predate deferred upgrades.
 // A missing or locked database is not evidence that it is safe to stop.
-export async function guestHasWork(runtimeFile: string) {
+export async function guestHasWork(runtimeFile: string, serverPid?: number) {
   try {
     const { DatabaseSync } = await import("node:sqlite");
     const db = new DatabaseSync(NodePath.join(NodePath.dirname(runtimeFile), "statev2.sqlite"), {
       readOnly: true,
     });
     try {
-      return !!db
-        .prepare(`
-        WITH background(thread_id, roster_id, session_id) AS (
-          SELECT thread_id, provider_thread_id, provider_session_id FROM orchestration_v2_projection_provider_threads
+      const work = db.prepare(`
+        WITH background(thread_id, provider_thread_id) AS (
+          SELECT thread_id, provider_thread_id FROM orchestration_v2_projection_provider_threads
           WHERE CASE WHEN json_valid(payload_json)
             THEN json_array_length(payload_json, '$.pendingBackgroundTasks') > 0
             ELSE 0 END
           UNION ALL
           -- Native agents can outlive the parent run without a pending task.
-          SELECT thread_id, NULL, NULL FROM orchestration_v2_projection_subagents
-          WHERE origin = 'provider_native' AND status IN ('pending','running','waiting')
+          SELECT agent.thread_id, COALESCE(agent.provider_thread_id, run.provider_thread_id)
+          FROM orchestration_v2_projection_subagents AS agent
+          LEFT JOIN orchestration_v2_projection_runs AS run ON run.run_id = agent.run_id
+          WHERE agent.origin = 'provider_native' AND agent.status IN ('pending','running','waiting')
           UNION ALL
           -- Match pendingBackgroundTurnItems even after the provider settles the run.
-          SELECT item.thread_id, NULL, NULL FROM orchestration_v2_projection_turn_items AS item
+          SELECT item.thread_id, COALESCE(item.provider_thread_id, run.provider_thread_id)
+          FROM orchestration_v2_projection_turn_items AS item
           LEFT JOIN orchestration_v2_projection_runs AS run ON run.run_id = item.run_id
           WHERE item.type IN ('command_execution', 'dynamic_tool', 'subagent')
             -- Repeat the shell pending index predicate so SQLite can skip historical items.
@@ -226,21 +230,23 @@ export async function guestHasWork(runtimeFile: string) {
         UNION ALL
         SELECT 1 FROM background
         JOIN orchestration_v2_projection_threads AS owner ON owner.thread_id = background.thread_id
+        LEFT JOIN orchestration_v2_projection_provider_threads AS provider
+          ON provider.provider_thread_id = background.provider_thread_id
         WHERE owner.deleted_at IS NULL AND owner.archived_at IS NULL
           -- A shared session may still be live for another thread after detachment.
-          AND (background.session_id IS NULL OR EXISTS (
+          AND (provider.provider_session_id IS NULL OR EXISTS (
             SELECT 1 FROM orchestration_v2_projection_provider_sessions AS session
             JOIN orchestration_v2_projection_provider_session_bindings AS binding
               ON binding.provider_session_id = session.provider_session_id
-            WHERE session.provider_session_id = background.session_id
+            WHERE session.provider_session_id = provider.provider_session_id
               AND binding.thread_id = owner.thread_id
               AND session.status NOT IN ('stopped', 'error')
           ))
           AND CASE
             -- A handoff can leave the previous session running independently of
             -- the new provider's turn or rollback. Require a live binding above.
-            WHEN background.roster_id <> owner.active_provider_thread_id
-              THEN background.session_id IS NOT NULL
+            WHEN background.provider_thread_id <> owner.active_provider_thread_id
+              THEN provider.provider_session_id IS NOT NULL
             -- Otherwise match rollbackEndedBackgroundWork for the active provider.
             ELSE
               (SELECT status FROM orchestration_v2_projection_runs
@@ -253,8 +259,25 @@ export async function guestHasWork(runtimeFile: string) {
               )
           END
         LIMIT 1
+      `);
+      if (work.get()) return true;
+      if (serverPid === undefined) return false;
+      const threads = new Set(
+        db
+          .prepare(`
+        SELECT thread_id FROM orchestration_v2_projection_threads
+        WHERE deleted_at IS NULL AND archived_at IS NULL
       `)
-        .get();
+          .all()
+          .map((row) => ThreadId.make(String(row.thread_id))),
+      );
+      if (threads.size === 0) return false;
+      const { hasGuestAgentServer } = await import("../preview/PortScanner.ts");
+      const listening = await Effect.runPromise(
+        hasGuestAgentServer(serverPid, threads).pipe(Effect.provide(NodeServices.layer)),
+      );
+      // A new turn can start while the kernel's listener table is being scanned.
+      return listening || !!work.get();
     } finally {
       db.close();
     }
@@ -281,7 +304,7 @@ const keepServer = Command.make("keep-server", {
         bundledGuest &&
         deferGuestUpgrade &&
         Option.getOrUndefined(decodeRunningServer(runtimeJson))?.pid === pid &&
-        (await guestHasWork(runtimeFile))
+        (await guestHasWork(runtimeFile, pid))
       ) {
         process.stdout.write("deferred");
         return;

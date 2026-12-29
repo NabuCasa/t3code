@@ -1,8 +1,11 @@
 // oxlint-disable effecttsgo/node-builtin-import -- the probe under test speaks raw node:http, so the test serves a real truncated response.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeEvents from "node:events";
 import * as NodeHttp from "node:http";
 import type * as NodeNet from "node:net";
 
 import { assert, it } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -17,20 +20,20 @@ it("only permits an automatic upgrade with readable, idle projections", async ()
   try {
     assert.isTrue(await guestHasWork(file));
     db.exec(`
-      CREATE TABLE orchestration_v2_projection_runs(run_id TEXT PRIMARY KEY, status TEXT, thread_id TEXT, ordinal INTEGER);
-      CREATE TABLE orchestration_v2_projection_turn_items(thread_id TEXT,run_id TEXT,type TEXT,status TEXT,payload_json TEXT);
+      CREATE TABLE orchestration_v2_projection_runs(run_id TEXT PRIMARY KEY, status TEXT, thread_id TEXT, ordinal INTEGER, provider_thread_id TEXT);
+      CREATE TABLE orchestration_v2_projection_turn_items(thread_id TEXT,run_id TEXT,type TEXT,status TEXT,payload_json TEXT,provider_thread_id TEXT);
       CREATE TABLE orchestration_v2_projection_provider_threads(thread_id TEXT, payload_json TEXT, provider_thread_id TEXT, provider_session_id TEXT);
       CREATE TABLE orchestration_v2_projection_provider_sessions(provider_session_id TEXT PRIMARY KEY, status TEXT);
       CREATE TABLE orchestration_v2_projection_provider_session_bindings(provider_session_id TEXT, thread_id TEXT);
       CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY, deleted_at TEXT, archived_at TEXT, active_provider_thread_id TEXT);
-      CREATE TABLE orchestration_v2_projection_subagents(thread_id TEXT, origin TEXT, status TEXT);
+      CREATE TABLE orchestration_v2_projection_subagents(thread_id TEXT, origin TEXT, status TEXT, provider_thread_id TEXT, run_id TEXT);
       INSERT INTO orchestration_v2_projection_threads VALUES
         ('live', NULL, NULL, 'active'), ('deleted', 'yesterday', NULL, NULL), ('archived', NULL, 'yesterday', NULL);
     `);
     for (const status of ["queued", "preparing", "starting", "running", "waiting", "completed"]) {
       db.exec("DELETE FROM orchestration_v2_projection_runs");
       db.prepare(
-        "INSERT INTO orchestration_v2_projection_runs VALUES ('parent', ?, 'live', 1)",
+        "INSERT INTO orchestration_v2_projection_runs(run_id,status,thread_id,ordinal) VALUES ('parent', ?, 'live', 1)",
       ).run(status);
       assert.equal(await guestHasWork(file), status !== "completed");
     }
@@ -38,12 +41,14 @@ it("only permits an automatic upgrade with readable, idle projections", async ()
       "INSERT INTO orchestration_v2_projection_provider_threads VALUES ('live', ?, 'active', NULL)",
     ).run(JSON.stringify({ pendingBackgroundTasks: [{}] }));
     assert.isTrue(await guestHasWork(file));
-    db.exec("UPDATE orchestration_v2_projection_provider_threads SET thread_id = 'deleted'");
+    db.exec(
+      "UPDATE orchestration_v2_projection_provider_threads SET thread_id = 'deleted', provider_thread_id = 'deleted-provider'",
+    );
     assert.isFalse(await guestHasWork(file));
 
     db.exec(`
       INSERT INTO orchestration_v2_projection_provider_threads VALUES ('live', '{"pendingBackgroundTasks":[]}', 'active', NULL);
-      INSERT INTO orchestration_v2_projection_subagents VALUES
+      INSERT INTO orchestration_v2_projection_subagents(thread_id,origin,status) VALUES
         ('deleted', 'provider_native', 'running'),
         ('archived', 'provider_native', 'running'),
         ('live', 'provider_native', 'completed');
@@ -58,15 +63,15 @@ it("only permits an automatic upgrade with readable, idle projections", async ()
 
     // Codex can finish the parent turn without adding a task to the provider roster.
     db.exec(`
-      INSERT INTO orchestration_v2_projection_turn_items VALUES
+      INSERT INTO orchestration_v2_projection_turn_items(thread_id,run_id,type,status,payload_json) VALUES
         ('live','parent','command_execution','running','{}');
     `);
     assert.isTrue(await guestHasWork(file));
     db.exec("UPDATE orchestration_v2_projection_turn_items SET status = 'completed'");
     assert.isFalse(await guestHasWork(file));
     db.exec(`
-      INSERT INTO orchestration_v2_projection_runs VALUES ('rewound','rolled_back','live',0);
-      INSERT INTO orchestration_v2_projection_turn_items VALUES
+      INSERT INTO orchestration_v2_projection_runs(run_id,status,thread_id,ordinal) VALUES ('rewound','rolled_back','live',0);
+      INSERT INTO orchestration_v2_projection_turn_items(thread_id,run_id,type,status,payload_json) VALUES
         ('live','rewound','command_execution','running','{}'),
         ('deleted','parent','command_execution','running','{}'),
         ('archived','parent','command_execution','running','{}'),
@@ -75,7 +80,7 @@ it("only permits an automatic upgrade with readable, idle projections", async ()
     `);
     assert.isFalse(await guestHasWork(file));
     db.exec(
-      "INSERT INTO orchestration_v2_projection_turn_items VALUES ('live',NULL,'dynamic_tool','waiting','{}')",
+      "INSERT INTO orchestration_v2_projection_turn_items(thread_id,run_id,type,status,payload_json) VALUES ('live',NULL,'dynamic_tool','waiting','{}')",
     );
     assert.isTrue(await guestHasWork(file));
     db.exec(
@@ -86,6 +91,26 @@ it("only permits an automatic upgrade with readable, idle projections", async ()
       "UPDATE orchestration_v2_projection_turn_items SET status='cancelled' WHERE run_id IS NULL",
     );
     assert.isFalse(await guestHasWork(file));
+
+    // A settled command can leave a server listening in its own process group.
+    if (HostProcess.Platform.defaultValue() === "linux") {
+      const child = NodeChildProcess.spawn(
+        process.execPath,
+        ["-e", 'require("node:net").createServer().listen(0,"127.0.0.1",()=>console.log("ready"))'],
+        { detached: true, env: { T3CODE_THREAD_ID: "live" } },
+      );
+      const exited = NodeEvents.EventEmitter.once(child, "exit");
+      try {
+        await NodeEvents.EventEmitter.once(child.stdout, "data");
+        assert.isTrue(await guestHasWork(file, process.ppid));
+        // A CLI launched directly by the server isn't an agent-started dev server.
+        assert.isFalse(await guestHasWork(file, process.pid));
+      } finally {
+        child.kill();
+        await exited;
+      }
+      assert.isFalse(await guestHasWork(file, process.ppid));
+    }
 
     // Handoff retains a busy session even after the new provider's run completes.
     db.exec(`
@@ -105,7 +130,7 @@ it("only permits an automatic upgrade with readable, idle projections", async ()
 
     // A rollback ends stale background work unless the active provider kept it.
     db.exec(`
-      INSERT INTO orchestration_v2_projection_runs VALUES ('latest','rolled_back','live',2);
+      INSERT INTO orchestration_v2_projection_runs(run_id,status,thread_id,ordinal) VALUES ('latest','rolled_back','live',2);
       INSERT INTO orchestration_v2_projection_provider_threads VALUES
         ('live','{"rollbackKeptBackgroundWork":true,"pendingBackgroundTasks":[{}]}','old',NULL);
       UPDATE orchestration_v2_projection_provider_threads
@@ -114,6 +139,19 @@ it("only permits an automatic upgrade with readable, idle projections", async ()
     assert.isFalse(await guestHasWork(file));
     // Rewinding the new provider does not stop a retained session.
     db.exec("UPDATE orchestration_v2_projection_provider_sessions SET status='ready'");
+    assert.isTrue(await guestHasWork(file));
+    db.exec(
+      `UPDATE orchestration_v2_projection_provider_threads SET payload_json='{}' WHERE provider_thread_id='previous'`,
+    );
+    assert.isFalse(await guestHasWork(file));
+    db.exec(
+      `INSERT INTO orchestration_v2_projection_subagents VALUES ('live','provider_native','running','previous',NULL)`,
+    );
+    assert.isTrue(await guestHasWork(file));
+    db.exec("UPDATE orchestration_v2_projection_subagents SET status='completed'");
+    db.exec(
+      `INSERT INTO orchestration_v2_projection_turn_items VALUES ('live','parent','command_execution','running','{}','previous')`,
+    );
     assert.isTrue(await guestHasWork(file));
     db.exec(
       "DELETE FROM orchestration_v2_projection_provider_session_bindings WHERE thread_id='live'",

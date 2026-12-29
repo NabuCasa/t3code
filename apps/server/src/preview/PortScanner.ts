@@ -701,15 +701,16 @@ const isNoSuchProcess = (cause: unknown): boolean =>
 const isCommandNotFound = (error: ProcessRunner.ProcessSpawnError): boolean =>
   PlatformError.isPlatformError(error.cause) && error.cause.reason._tag === "NotFound";
 
-/** @public */
-export const make = Effect.gen(function* PortDiscoveryMake() {
+const makeScanner = Effect.fn("PortDiscovery.make")(function* (
+  serverPid: number,
+  shouldPoll: Effect.Effect<boolean>,
+) {
   const processRunner = yield* ProcessRunner.ProcessRunner;
   const fileSystem = yield* FileSystem.FileSystem;
   const hostPlatform = yield* HostProcess.Platform;
   const hostEnvironment = yield* HostProcess.Environment;
   const listenerDiscovery = hostEnvironment[PORT_DISCOVERY_ENV] !== "0";
   const httpClient = (yield* HttpClient.HttpClient).pipe(HttpClient.withScope);
-  const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
   const processLauncher = yield* ProcessLauncher.ProcessLauncher;
   const stateRef = yield* Ref.make<ScannerState>({
     listeners: new Map(),
@@ -766,8 +767,8 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
         return {
           stat,
           isAgentCli:
-            isServerSpawnedChild(stat?.parent ?? null, process.pid, launcherPid) ||
-            (!mcpServer && isServerSpawnedChild(leader?.parent ?? null, process.pid, launcherPid)),
+            isServerSpawnedChild(stat?.parent ?? null, serverPid, launcherPid) ||
+            (!mcpServer && isServerSpawnedChild(leader?.parent ?? null, serverPid, launcherPid)),
         };
       });
       const mcpServer = hasEnvironMcpServer(environ);
@@ -816,7 +817,7 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
         const ancestors = new Map(
           unreadable.map(([pid, row]) => [
             pid,
-            agentJobAncestors(table, row.parent, process.pid, launcherPid),
+            agentJobAncestors(table, row.parent, serverPid, launcherPid),
           ]),
         );
         const ancestorPids = [...new Set([...ancestors.values()].flat())];
@@ -871,10 +872,10 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
         const starter = starters.get(parent);
         return (
           starter !== undefined &&
-          (isServerSpawnedChild(starter.ppid, process.pid, launcherPid) ||
+          (isServerSpawnedChild(starter.ppid, serverPid, launcherPid) ||
             isServerSpawnedChild(
               starterLeaderParents.get(starter.pgid) ?? null,
-              process.pid,
+              serverPid,
               launcherPid,
             ))
         );
@@ -887,9 +888,9 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
             : {
                 threadId,
                 isAgentCli:
-                  isServerSpawnedChild(parent, process.pid, launcherPid) ||
+                  isServerSpawnedChild(parent, serverPid, launcherPid) ||
                   (!mcpServer &&
-                    isServerSpawnedChild(leaderParent(group), process.pid, launcherPid)) ||
+                    isServerSpawnedChild(leaderParent(group), serverPid, launcherPid)) ||
                   (mcpServer && group === pid && startedByAgentCli(parent)),
               },
         ]),
@@ -925,7 +926,7 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
         for (const [pid, ancestor] of ancestors) {
           const row = rows.get(ancestor);
           if (row === undefined || row.value !== null) continue;
-          if (isServerSpawnedChild(row.parentPid, process.pid, launcherPid)) mcpServers.add(pid);
+          if (isServerSpawnedChild(row.parentPid, serverPid, launcherPid)) mcpServers.add(pid);
           else next.set(pid, row.parentPid);
         }
         ancestors = next;
@@ -943,7 +944,7 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
           ? Effect.succeed(null)
           : readWindowsMcpServers(processes).pipe(
               Effect.map((mcpServers) =>
-                windowsAgentListeners(processes, mcpServers, process.pid, launcherPid),
+                windowsAgentListeners(processes, mcpServers, serverPid, launcherPid),
               ),
             ),
       ),
@@ -1523,7 +1524,7 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
     yield* retained.await;
     yield* Effect.sleep(POLL_INTERVAL);
     // The last release can happen during the delay or the policy read. Let in-flight scans finish.
-    if (!retained.isOpen() || !(yield* backgroundPolicy.shouldRunOpportunisticWork)) return;
+    if (!retained.isOpen() || !(yield* shouldPoll)) return;
     yield* pollIfRetained;
   });
   yield* Effect.forkScoped(scheduledPoll.pipe(Effect.forever, withoutParentSpan));
@@ -1737,7 +1738,7 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
     const group = stoppableProcessGroup(
       table,
       input.pid,
-      process.pid,
+      serverPid,
       yield* processLauncher.currentPid,
     );
     if (group === null) return yield* new PreviewStopLocalServerError({ reason: "shared-group" });
@@ -1797,7 +1798,22 @@ export const make = Effect.gen(function* PortDiscoveryMake() {
     stopServer,
     hasAgentServerForThreads,
   });
-}).pipe(Effect.withSpan("PortDiscovery.make"));
+});
+
+/** @public */
+export const make = Effect.gen(function* () {
+  const policy = yield* BackgroundPolicy.BackgroundPolicy;
+  return yield* makeScanner(process.pid, policy.shouldRunOpportunisticWork);
+});
+
+// The upgrade helper runs outside the guest server. Classify agent processes
+// relative to that server and do a single scan without starting a poll loop.
+export const hasGuestAgentServer = (serverPid: number, threads: ReadonlySet<ThreadId>) =>
+  makeScanner(serverPid, Effect.succeed(false)).pipe(
+    Effect.flatMap((scanner) => scanner.hasAgentServerForThreads(threads)),
+    Effect.scoped,
+    Effect.provide([ProcessRunner.layer, FetchHttpClient.layer]),
+  );
 
 export const layer = Layer.effect(PortDiscovery, make);
 
