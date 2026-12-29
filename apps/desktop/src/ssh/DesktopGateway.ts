@@ -1,3 +1,4 @@
+import { isGatewayLanHost } from "@t3tools/shared/hostClassification";
 import { SPEECH_STREAM_PATH } from "@t3tools/contracts/speech";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Preserve raw HTTP upgrade bytes and socket backpressure.
@@ -18,7 +19,15 @@ export interface Forward {
 export function validGateway(host: string, client: string, secret: string) {
   const tail = (ip: string) =>
     NodeNet.isIPv4(ip) && ip.startsWith("100.") && (Number(ip.split(".")[1]) & 192) === 64;
-  return tail(host) && tail(client) && client !== host && /^[a-f0-9]{64}$/.test(secret);
+  return (
+    ((tail(host) && tail(client)) ||
+      (NodeNet.isIPv4(host) &&
+        NodeNet.isIPv4(client) &&
+        isGatewayLanHost(host) &&
+        isGatewayLanHost(client))) &&
+    client !== host &&
+    /^[a-f0-9]{64}$/.test(secret)
+  );
 }
 
 // Routes come only from the authenticated local renderer. A downstream device can
@@ -107,7 +116,10 @@ export function createDesktopGateway(options: {
   const find = (id: string) => options.active().find((entry) => entry.id === id);
   function allowed(req: NodeHttp.IncomingMessage) {
     const origin = req.headers.origin;
-    const sameOrigin = origin === (options.tls ? "https://" : "http://") + req.headers.host;
+    const sameOrigin =
+      origin === (options.tls ? "https://" : "http://") + req.headers.host ||
+      (/^127\.0\.0\.1:\d+$/.test(req.headers.host ?? "") &&
+        origin === "http://" + req.headers.host);
     // A signed iframe navigation has no Origin, but Chromium sends Sec-Fetch-Site.
     const assetFrame =
       req.method === "GET" &&
@@ -124,8 +136,7 @@ export function createDesktopGateway(options: {
         deviceViewer ||
         origin === "t3code://app" ||
         origin === "t3code-dev://app" ||
-        (!req.headers["sec-fetch-site"] &&
-          (!origin || origin === (options.tls ? "https://" : "http://") + req.headers.host)))
+        (!req.headers["sec-fetch-site"] && (!origin || sameOrigin)))
     );
   }
   const authorized = (req: NodeHttp.IncomingMessage) => {

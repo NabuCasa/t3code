@@ -1,3 +1,6 @@
+import { isGatewayLanHost } from "@t3tools/shared/hostClassification";
+import { registerLocalGateway } from "../environment/endpoint.ts";
+import type { ConnectionCredentialStore } from "./credentialStore.ts";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
@@ -5,14 +8,14 @@ import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 import { ConnectionBlockedError } from "./model.ts";
 
-export const gatewayCode = /^gateway-[a-f0-9]{64}$/;
+export const gatewayCode = /^gateway-[a-f0-9]{64}(?:-[a-f0-9]{64})?$/;
 
 export function gatewayAddress(base: string) {
   const url = new URL(base);
   return (
     url.protocol === "https:" &&
     url.port === "47338" &&
-    /^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/.test(url.hostname) &&
+    (isGatewayLanHost(url.hostname) || /^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/.test(url.hostname)) &&
     !url.username &&
     !url.password
   );
@@ -21,7 +24,7 @@ export function gatewayAddress(base: string) {
 export function gatewayTarget(base: string, id: EnvironmentId, credential: string) {
   const url = new URL("/desktop/" + id + "/", base);
   const httpBaseUrl = url.toString();
-  url.protocol = "wss:";
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   url.pathname += "ws";
   return { httpBaseUrl, wsBaseUrl: url.toString(), credential };
 }
@@ -30,15 +33,36 @@ export const gatewayError = () =>
   new ConnectionBlockedError({
     reason: "configuration",
     detail:
-      "Could not pair with the desktop gateway. Check Tailscale, the pairing code and active SSH connections.",
+      "Could not pair with the desktop gateway. Check the network, certificate and pairing link.",
   });
 
+type OpenGateway = ConnectionCredentialStore["Service"]["openGateway"];
+export const gatewayTransport = Effect.fn("desktopGateway.transport")(function* (
+  base: string,
+  pin: string | undefined,
+  open: OpenGateway,
+) {
+  if (!gatewayAddress(base)) return yield* gatewayError();
+  const url = new URL(base);
+  if (!isGatewayLanHost(url.hostname)) {
+    if (pin !== undefined) return yield* gatewayError();
+    return url.origin;
+  }
+  if (!pin || !/^[a-f0-9]{64}$/.test(pin) || !open) return yield* gatewayError();
+  const port = yield* Effect.tryPromise({
+    try: () => open(url.hostname, pin),
+    catch: gatewayError,
+  });
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) return yield* gatewayError();
+  return registerLocalGateway(port);
+});
 const post = Effect.fn("desktopGateway.post")(
-  function* (base: string, code: string, path: string) {
+  function* (base: string, code: string, path: string, open?: OpenGateway) {
     if (!gatewayAddress(base) || !gatewayCode.test(code)) return yield* gatewayError();
+    const transport = yield* gatewayTransport(base, code.split("-")[2], open);
     const client = yield* HttpClient.HttpClient;
-    const reply = yield* client.post(new URL("/desktop" + path, base), {
-      headers: { authorization: "Bearer " + code },
+    const reply = yield* client.post(new URL("/desktop" + path, transport), {
+      headers: { authorization: "Bearer " + code.slice(0, 72) },
     });
     if (reply.status !== 200) return yield* gatewayError();
     return yield* reply.json;
@@ -47,8 +71,8 @@ const post = Effect.fn("desktopGateway.post")(
   Effect.mapError(gatewayError),
 );
 
-export const listGateway = (base: string, code: string) =>
-  post(base, code, "").pipe(
+export const listGateway = (base: string, code: string, open?: OpenGateway) =>
+  post(base, code, "", open).pipe(
     Effect.flatMap(Schema.decodeUnknownEffect(Schema.Array(EnvironmentId))),
     Effect.filterOrFail(
       (ids) => ids.length <= 512 && ids.every((id) => /^[\w-]{1,128}$/.test(id)),
@@ -56,8 +80,8 @@ export const listGateway = (base: string, code: string) =>
     ),
     Effect.mapError(gatewayError),
   );
-export const pairGateway = (base: string, code: string, id: EnvironmentId) =>
-  post(base, code, "/" + id + "/pair").pipe(
+export const pairGateway = (base: string, code: string, id: EnvironmentId, open?: OpenGateway) =>
+  post(base, code, "/" + id + "/pair", open).pipe(
     Effect.flatMap(Schema.decodeUnknownEffect(Schema.String)),
     Effect.mapError(gatewayError),
   );

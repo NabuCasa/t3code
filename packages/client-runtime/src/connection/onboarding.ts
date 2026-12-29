@@ -1,6 +1,7 @@
 import {
   gatewayCode,
   gatewayAddress,
+  gatewayTransport,
   makeGatewayImports,
   gatewayTarget,
   gatewayError,
@@ -162,13 +163,19 @@ const preparePairingRegistration = Effect.fn(
   "clientRuntime.connection.onboarding.preparePairingRegistration",
 )(function* (
   input: PairingConnectionInput,
-  gateway?: { base: string; code: string; id: EnvironmentId },
+  gateway?: {
+    base: string;
+    code: string;
+    id: EnvironmentId;
+    open: ConnectionCredentialStore.ConnectionCredentialStore["Service"]["openGateway"];
+  },
 ) {
+  const pin = gateway?.code.split("-")[2];
   const target = gateway
     ? gatewayTarget(
-        gateway.base,
+        yield* gatewayTransport(gateway.base, pin, gateway.open),
         gateway.id,
-        yield* pairGateway(gateway.base, gateway.code, gateway.id),
+        yield* pairGateway(gateway.base, gateway.code, gateway.id, gateway.open),
       )
     : yield* resolvePairingTarget(input);
   const presentation = yield* ClientCapabilities.ClientPresentation;
@@ -182,7 +189,8 @@ const preparePairingRegistration = Effect.fn(
   ) {
     return yield* differentMachineError(descriptor.label);
   }
-  const connectionId = bearerConnectionId(descriptor.environmentId, target.httpBaseUrl);
+  const savedTarget = gateway ? gatewayTarget(gateway.base, gateway.id, target.credential) : target;
+  const connectionId = bearerConnectionId(descriptor.environmentId, savedTarget.httpBaseUrl);
   const route = {
     target: new BearerConnectionTarget({
       environmentId: descriptor.environmentId,
@@ -193,8 +201,9 @@ const preparePairingRegistration = Effect.fn(
       connectionId,
       environmentId: descriptor.environmentId,
       label: descriptor.label,
-      httpBaseUrl: target.httpBaseUrl,
-      wsBaseUrl: target.wsBaseUrl,
+      httpBaseUrl: savedTarget.httpBaseUrl,
+      wsBaseUrl: savedTarget.wsBaseUrl,
+      ...(pin ? { gatewayPin: pin } : {}),
     }),
   };
   // The registry checks again under its lease; this early check keeps a refused code unspent.
@@ -263,8 +272,8 @@ const syncGateway = Effect.fn("desktopGateway.sync")(function* (
   importHost: GatewayImports,
 ) {
   const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
-  const ids = yield* listGateway(base, code);
   const credentials = yield* ConnectionCredentialStore.ConnectionCredentialStore;
+  const ids = yield* listGateway(base, code, credentials.openGateway);
   if (!credentials.setGateway || !credentials.gateways) return yield* gatewayError();
   if (!automatic) yield* credentials.setGateway(base, code);
   const gateways = credentials.gateways;
@@ -279,7 +288,7 @@ const syncGateway = Effect.fn("desktopGateway.sync")(function* (
           if (!current || current.code !== code || current.removed.includes(id)) return undefined;
           const registration = yield* preparePairingRegistration(
             { expectedEnvironmentId: id },
-            { base, code, id },
+            { base, code, id, open: credentials.openGateway },
           );
           const accepted = yield* registry.register(registration, {
             gateway: { base, code },
@@ -313,6 +322,8 @@ const registerPairingConnection = Effect.fn(
   "clientRuntime.connection.onboarding.registerPairingConnection",
 )(function* (input: PairingConnectionInput, importHost: GatewayImports) {
   const target = yield* resolvePairingTarget(input);
+  if (target.credential.startsWith("gateway-") && !gatewayCode.test(target.credential))
+    return yield* gatewayError();
   if (gatewayCode.test(target.credential)) {
     // Only a pairing action targeting this specific saved route may repair its session.
     if (input.expectedEnvironmentId !== undefined) {
@@ -339,6 +350,7 @@ const registerPairingConnection = Effect.fn(
       const registration = yield* preparePairingRegistration(input, {
         base,
         code: target.credential,
+        open: credentials.openGateway,
         id,
       });
       if (

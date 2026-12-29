@@ -944,6 +944,9 @@ export const layer = Layer.effectContext(
         })),
     });
     const credentialStore = CredentialStore.make({
+      ...(typeof window !== "undefined" && window.desktopBridge?.openPinnedGateway
+        ? { openGateway: window.desktopBridge.openPinnedGateway }
+        : {}),
       gateways: catalog.read.pipe(Effect.map((document) => document.desktopGateways ?? [])),
       setGateway: (base, code) =>
         catalog.update((document) => setDesktopGateway(document, base, code)),

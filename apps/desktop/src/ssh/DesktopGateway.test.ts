@@ -48,6 +48,19 @@ describe("Desktop gateway", () => {
   });
   it("rejects unknown socket paths", () =>
     expect(gatewaySocketPath("/api/preview-stream/ws/other")).toBe(false));
+  it("permits distinct private LAN addresses without mixing network types", () => {
+    expect(validGateway("192.168.2.12", "10.1.2.3", secret)).toBe(true);
+    for (const ip of [
+      "192.168.2.12",
+      "100.64.1.2",
+      "172.32.0.1",
+      "0.0.0.0",
+      "bluefin.local",
+      "127.0.0.1",
+    ]) {
+      expect(validGateway("192.168.2.12", ip, secret)).toBe(false);
+    }
+  });
   it("requires two distinct tailnet addresses and a strong key format", () => {
     expect(validGateway("100.64.0.1", "100.127.0.2", secret)).toBe(true);
     expect(validGateway("0.0.0.0", "100.127.0.2", secret)).toBe(false);

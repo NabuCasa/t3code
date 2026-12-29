@@ -1,3 +1,4 @@
+import { gatewayTransport, gatewayTarget } from "./desktopGateway.ts";
 import { msg } from "gt-i18n";
 import { translatableDetail } from "../errors/translatable.ts";
 import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
@@ -150,18 +151,25 @@ const makeBearerBroker = Effect.fn("clientRuntime.connection.broker.makeBearer")
         }),
       ),
     );
+    const endpoint = profile.gatewayPin
+      ? gatewayTarget(
+          yield* gatewayTransport(profile.httpBaseUrl, profile.gatewayPin, credentials.openGateway),
+          target.environmentId,
+          "",
+        )
+      : profile;
     const authorized =
       credential._tag === "DpopConnectionCredential"
         ? yield* remote.authorizeDirectDpop({
             expectedEnvironmentId: target.environmentId,
             connectionId: credentialConnectionId(target.connectionId),
-            httpBaseUrl: profile.httpBaseUrl,
-            wsBaseUrl: profile.wsBaseUrl,
+            httpBaseUrl: endpoint.httpBaseUrl,
+            wsBaseUrl: endpoint.wsBaseUrl,
           })
         : yield* remote.authorizeBearer({
             expectedEnvironmentId: target.environmentId,
-            httpBaseUrl: profile.httpBaseUrl,
-            wsBaseUrl: profile.wsBaseUrl,
+            httpBaseUrl: endpoint.httpBaseUrl,
+            wsBaseUrl: endpoint.wsBaseUrl,
             bearerToken: credential.token,
             connectionMethod: "direct",
           });

@@ -1204,6 +1204,7 @@ export interface DesktopBridge {
   getLocalEnvironmentBearerToken: (rejectedToken?: string) => Promise<string>;
   getClientSettings: () => Promise<ClientSettings | null>;
   setClientSettings: (settings: ClientSettings) => Promise<void>;
+  openPinnedGateway?: (host: string, pin: string) => Promise<number>;
   gatewayRoutes?: (
     routes: ReadonlyArray<{ id: EnvironmentId; base: string; ssh: boolean }> | null,
   ) => Promise<{ configured: boolean; ready: boolean; bindError: string | null }>;

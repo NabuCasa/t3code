@@ -12,15 +12,20 @@ export const environmentEndpointUrl = (httpBaseUrl: string, pathname: string): s
 
 // DPoP binds the proof to the exact URI seen by the verifying host. SSH forwards can
 // move between connections, so refresh this mapping with each descriptor response.
+const localGateways = new Set<string>();
+export function registerLocalGateway(port: number) {
+  const origin = "http://127.0.0.1:" + port;
+  localGateways.add(origin);
+  return origin;
+}
 const proofOrigins = new Map<string, string>();
 export function recordGatewayOrigin(base: string, origin: string | undefined) {
   const url = new URL(base);
   const prefix = desktopGatewayPrefix(url);
   if (
     !prefix ||
-    url.protocol !== "https:" ||
-    !url.hostname.endsWith(".ts.net") ||
-    url.port !== "47338"
+    (!localGateways.has(url.origin) &&
+      (url.protocol !== "https:" || !url.hostname.endsWith(".ts.net") || url.port !== "47338"))
   )
     return;
   const key = url.origin + prefix;

@@ -4,6 +4,21 @@ One pairing link adds the source desktop’s connected T3 environments to a seco
 
 ## Set up the source desktop
 
+Choose one of the following networks.
+
+### Local network without Tailscale
+
+Reserve private IPv4 addresses for the source and each client. Allow TCP port 47338 from those clients on your trusted LAN. Keep this port off the public internet. With Node 24 and OpenSSL installed, run the following on the source desktop. Replace the first two addresses with the source's LAN IP and the remaining addresses with each client's Wi-Fi or Ethernet IP.
+
+```sh
+node --experimental-transform-types scripts/desktop-gateway.mjs --lan \
+  "$HOME/.t3-desktop-gateway.json" 192.168.2.12 192.168.2.12 192.168.2.21 192.168.2.22
+```
+
+The first address selects the interface. The second goes into the link and can also be a resolvable name such as `bluefin.local`. The command creates a private key and certificate next to the configuration. The fork's iPhone and desktop clients check the certificate fingerprint from the QR code before sending credentials. No system certificate installation is needed. Keep the key private. If a client's IP changes, update its entry in the configuration and restart the source. If you replace the certificate, forget the gateway and remove its saved routes before pairing with the new links.
+
+### Tailscale
+
 Use Tailscale on all devices. Allow the clients to reach TCP port 47338 on the source desktop inside the tailnet. Enable MagicDNS and HTTPS certificates in the tailnet. The clients require a trusted HTTPS certificate for the source desktop’s full Tailscale DNS name. Keep the port private. The shared IPv4 address range alone cannot establish that a network is using Tailscale.
 
 From this checkout with Node 24, run the command below. Replace the example DNS name with the name of your source desktop and the example addresses with the Tailscale IPv4 addresses of the second desktop and the iPhone. Omit the last address for desktop only.
@@ -16,6 +31,8 @@ node --experimental-transform-types scripts/desktop-gateway.mjs \
   "$HOME/.t3-desktop-gateway.json" "$(tailscale ip -4)" "$dns" \
   "$HOME/.t3-gateway.crt" "$HOME/.t3-gateway.key" 100.64.1.2 100.64.1.3
 ```
+
+### Start the gateway on either network
 
 Keep the output private. Each device gets its own link and QR code. Each grants access to request new sessions, including command execution, on current and future hosts. Only include devices you trust with that access. The command creates a private file and refuses to overwrite it. Renew the certificate before it expires and restart the desktop after replacing the certificate files. Older HTTP configurations and links are unsupported. Remove any old HTTP routes and generate a new configuration before pairing again.
 
@@ -57,4 +74,4 @@ This uses the fork's [Personal Team build](../../apps/mobile/README.md) without 
 
 ## Revoke access
 
-Restart the source desktop without the configuration variable to disable the gateway. To remove one device, remove its entry from the file’s `clients` array and restart with the edited file. For a lost device, remove it from Tailscale and revoke its sessions under **Sharing & access** on each host. Rotating a pairing key alone leaves existing sessions valid.
+Restart the source desktop without the configuration variable to disable the gateway. To remove one device, remove its entry from the file’s `clients` array and restart with the edited file. For a lost device, remove it from the network and revoke its sessions under **Sharing & access** on each host. Rotating a pairing key alone leaves existing sessions valid.

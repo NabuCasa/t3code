@@ -13,6 +13,7 @@ import { layerRemoteHttpClient } from "../rpc/http.ts";
 import {
   makeGatewayImports,
   gatewayAddress,
+  gatewayTransport,
   gatewayTarget,
   listGateway,
   pairGateway,
@@ -42,6 +43,29 @@ describe("desktop gateway pairing", () => {
   );
 
   const base = "https://bluefin.example.ts.net:47338/";
+  it.effect("requires native pin verification for LAN discovery and reconnects", () =>
+    Effect.gen(function* () {
+      const pin = "b".repeat(64);
+      const lan = "https://192.168.2.12:47338";
+      const open = async (host: string, fingerprint: string) => {
+        expect(host).toBe("192.168.2.12");
+        expect(fingerprint).toBe(pin);
+        return 43123;
+      };
+      expect(gatewayAddress("https://bluefin.local:47338")).toBe(true);
+      expect(gatewayAddress("https://example.com:47338")).toBe(false);
+      expect(yield* Effect.isFailure(gatewayTransport(lan, undefined, open))).toBe(true);
+      expect(yield* Effect.isFailure(gatewayTransport(lan, pin, undefined))).toBe(true);
+      expect(yield* Effect.isFailure(gatewayTransport(base, pin, open))).toBe(true);
+      const transport = yield* gatewayTransport(lan, pin, open);
+      const target = gatewayTarget(transport, EnvironmentId.make("two"), "");
+      expect(target.wsBaseUrl).toBe("ws://127.0.0.1:43123/desktop/two/ws");
+      recordGatewayOrigin(target.httpBaseUrl, "https://host.test");
+      expect(gatewayProofUrl(target.httpBaseUrl + "oauth/token")).toBe(
+        "https://host.test/oauth/token",
+      );
+    }),
+  );
   it.effect("preserves both gateway endpoints when saving the displayed address", () =>
     Effect.gen(function* () {
       const environmentId = EnvironmentId.make("two");

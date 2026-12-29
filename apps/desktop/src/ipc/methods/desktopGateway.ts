@@ -1,3 +1,4 @@
+import { makeGatewayBridges } from "../../ssh/PinnedGateway.ts";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -41,6 +42,19 @@ function pair(renderer: Electron.WebContents, id: string) {
 
 export const installDesktopGateway = Effect.fn("desktop.gateway.install")(function* () {
   const ipc = yield* DesktopIpc.DesktopIpc;
+  const bridges = makeGatewayBridges();
+  yield* Effect.addFinalizer(() => Effect.sync(bridges.close));
+  yield* ipc.handle(
+    DesktopIpc.makeIpcMethod({
+      channel: Channels.OPEN_PINNED_GATEWAY,
+      payload: Schema.Struct({ host: Schema.String, pin: Schema.String }),
+      result: Schema.Number,
+      handler: ({ host, pin }) =>
+        Effect.tryPromise({ try: () => bridges.open(host, pin), catch: () => 0 }).pipe(
+          Effect.orElseSucceed(() => 0),
+        ),
+    }),
+  );
   const path = yield* Config.String("T3_DESKTOP_GATEWAY_CONFIG").pipe(
     Effect.orElseSucceed(() => ""),
   );

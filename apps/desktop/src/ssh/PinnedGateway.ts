@@ -1,0 +1,78 @@
+import * as NodeNet from "node:net";
+import * as NodeTls from "node:tls";
+import { isGatewayLanHost } from "@t3tools/shared/hostClassification";
+
+const ports = new Set<number>();
+export function isGatewayBridge(url: URL) {
+  return (
+    (url.protocol === "http:" || url.protocol === "ws:") &&
+    url.hostname === "127.0.0.1" &&
+    ports.has(Number(url.port))
+  );
+}
+
+// Terminate pinned TLS outside Chromium so asset, HTTP and WebSocket requests
+// share the same verifier without changing trust for any other request.
+export function makeGatewayBridges() {
+  const listeners = new Map<string, Promise<number>>();
+  const servers = new Set<NodeNet.Server>();
+  const sockets = new Set<NodeNet.Socket>();
+  function open(host: string, pin: string) {
+    if (!isGatewayLanHost(host) || !/^[a-f0-9]{64}$/.test(pin))
+      return Promise.reject(new Error("Invalid gateway"));
+    const id = host + ":" + pin;
+    const cached = listeners.get(id);
+    if (cached) return cached;
+    const pending = new Promise<number>((resolve, reject) => {
+      const server = NodeNet.createServer({ pauseOnConnect: true }, (client) => {
+        const peer = NodeTls.connect({
+          host,
+          port: 47338,
+          rejectUnauthorized: false,
+          minVersion: "TLSv1.2",
+        });
+        const close = () => {
+          client.destroy();
+          peer.destroy();
+          sockets.delete(client);
+        };
+        sockets.add(client);
+        client.on("close", close).on("error", close);
+        peer.on("close", close).on("error", close);
+        peer.setTimeout(15000, close);
+        peer.once("secureConnect", () => {
+          // Trust only the exact leaf certificate delivered out-of-band in the QR.
+          if (peer.getPeerCertificate().fingerprint256?.replaceAll(":", "").toLowerCase() !== pin)
+            return close();
+          peer.setTimeout(0);
+          client.pipe(peer);
+          peer.pipe(client);
+        });
+      });
+      servers.add(server);
+      server.on("error", (error) => {
+        listeners.delete(id);
+        servers.delete(server);
+        reject(error);
+      });
+      server.listen(0, "127.0.0.1", () => {
+        const address = server.address();
+        if (!address || typeof address === "string")
+          return reject(new Error("No gateway listener"));
+        ports.add(address.port);
+        server.once("close", () => ports.delete(address.port));
+        resolve(address.port);
+      });
+    });
+    listeners.set(id, pending);
+    return pending;
+  }
+  return {
+    open,
+    close: () => {
+      for (const server of servers) server.close();
+      for (const socket of sockets) socket.destroy();
+      listeners.clear();
+    },
+  };
+}
