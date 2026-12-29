@@ -201,36 +201,46 @@ export async function guestHasWork(runtimeFile: string) {
     try {
       return !!db
         .prepare(`
+        WITH background(thread_id, roster_id) AS (
+          SELECT thread_id, provider_thread_id FROM orchestration_v2_projection_provider_threads
+          WHERE CASE WHEN json_valid(payload_json)
+            THEN json_array_length(payload_json, '$.pendingBackgroundTasks') > 0
+            ELSE 0 END
+          UNION ALL
+          -- Native agents can outlive the parent run without a pending task.
+          SELECT thread_id, NULL FROM orchestration_v2_projection_subagents
+          WHERE origin = 'provider_native' AND status IN ('pending','running','waiting')
+          UNION ALL
+          -- Match pendingBackgroundTurnItems even after the provider settles the run.
+          SELECT item.thread_id, NULL FROM orchestration_v2_projection_turn_items AS item
+          LEFT JOIN orchestration_v2_projection_runs AS run ON run.run_id = item.run_id
+          WHERE item.type IN ('command_execution', 'dynamic_tool', 'subagent')
+            -- Repeat the shell pending index predicate so SQLite can skip historical items.
+            AND item.status NOT IN ('completed', 'interrupted', 'failed', 'cancelled')
+            AND item.status IN ('pending', 'running', 'waiting')
+            AND (item.run_id IS NULL OR run.status <> 'rolled_back')
+            AND (item.type <> 'dynamic_tool' OR json_type(item.payload_json, '$.input.persistent') IS NOT 'true')
+        )
         SELECT 1 FROM orchestration_v2_projection_runs
         WHERE status IN ('queued','preparing','starting','running','waiting')
         UNION ALL
-        SELECT 1 FROM orchestration_v2_projection_provider_threads AS provider_thread
-        WHERE CASE WHEN json_valid(provider_thread.payload_json)
-          THEN json_array_length(provider_thread.payload_json, '$.pendingBackgroundTasks') > 0
-          ELSE 0 END
-          -- Recovery never clears pending tasks for deleted threads.
-          AND NOT EXISTS (
-            SELECT 1 FROM orchestration_v2_projection_threads AS owner
-            WHERE owner.thread_id = provider_thread.thread_id AND owner.deleted_at IS NOT NULL
+        SELECT 1 FROM background
+        JOIN orchestration_v2_projection_threads AS owner ON owner.thread_id = background.thread_id
+        WHERE owner.deleted_at IS NULL AND owner.archived_at IS NULL
+          AND (background.roster_id IS NULL OR owner.active_provider_thread_id IS NULL
+               OR background.roster_id = owner.active_provider_thread_id)
+          -- Match rollbackEndedBackgroundWork. Only the active provider can confirm
+          -- that work survived the latest rewind. No run history is not a rollback.
+          AND (
+            (SELECT status FROM orchestration_v2_projection_runs
+             WHERE thread_id = owner.thread_id ORDER BY ordinal DESC LIMIT 1) IS NOT 'rolled_back'
+            OR EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_provider_threads AS active
+              WHERE active.provider_thread_id = owner.active_provider_thread_id
+                AND active.thread_id = owner.thread_id
+                AND json_type(active.payload_json, '$.rollbackKeptBackgroundWork') = 'true'
+            )
           )
-        UNION ALL
-        -- Native agents can outlive the parent run without a pending task.
-        SELECT 1 FROM orchestration_v2_projection_subagents AS agent
-        JOIN orchestration_v2_projection_threads AS owner ON owner.thread_id = agent.thread_id
-        WHERE agent.origin = 'provider_native' AND agent.status IN ('pending','running','waiting')
-          AND owner.deleted_at IS NULL AND owner.archived_at IS NULL
-        UNION ALL
-        -- Match pendingBackgroundTurnItems even after the provider settles the run.
-        SELECT 1 FROM orchestration_v2_projection_turn_items AS item
-        JOIN orchestration_v2_projection_threads AS owner ON owner.thread_id = item.thread_id
-        LEFT JOIN orchestration_v2_projection_runs AS run ON run.run_id = item.run_id
-        WHERE item.type IN ('command_execution', 'dynamic_tool', 'subagent')
-          -- Repeat the shell pending index predicate so SQLite can skip historical items.
-          AND item.status NOT IN ('completed', 'interrupted', 'failed', 'cancelled')
-          AND item.status IN ('pending', 'running', 'waiting')
-          AND owner.deleted_at IS NULL AND owner.archived_at IS NULL
-          AND (item.run_id IS NULL OR run.status <> 'rolled_back')
-          AND (item.type <> 'dynamic_tool' OR json_type(item.payload_json, '$.input.persistent') IS NOT 'true')
         LIMIT 1
       `)
         .get();

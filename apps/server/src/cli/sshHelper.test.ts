@@ -17,28 +17,30 @@ it("only permits an automatic upgrade with readable, idle projections", async ()
   try {
     assert.isTrue(await guestHasWork(file));
     db.exec(`
-      CREATE TABLE orchestration_v2_projection_runs(run_id TEXT PRIMARY KEY, status TEXT);
+      CREATE TABLE orchestration_v2_projection_runs(run_id TEXT PRIMARY KEY, status TEXT, thread_id TEXT, ordinal INTEGER);
       CREATE TABLE orchestration_v2_projection_turn_items(thread_id TEXT,run_id TEXT,type TEXT,status TEXT,payload_json TEXT);
-      CREATE TABLE orchestration_v2_projection_provider_threads(thread_id TEXT, payload_json TEXT);
-      CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY, deleted_at TEXT, archived_at TEXT);
+      CREATE TABLE orchestration_v2_projection_provider_threads(thread_id TEXT, payload_json TEXT, provider_thread_id TEXT);
+      CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY, deleted_at TEXT, archived_at TEXT, active_provider_thread_id TEXT);
       CREATE TABLE orchestration_v2_projection_subagents(thread_id TEXT, origin TEXT, status TEXT);
       INSERT INTO orchestration_v2_projection_threads VALUES
-        ('live', NULL, NULL), ('deleted', 'yesterday', NULL), ('archived', NULL, 'yesterday');
+        ('live', NULL, NULL, 'active'), ('deleted', 'yesterday', NULL, NULL), ('archived', NULL, 'yesterday', NULL);
     `);
     for (const status of ["queued", "preparing", "starting", "running", "waiting", "completed"]) {
       db.exec("DELETE FROM orchestration_v2_projection_runs");
-      db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES ('parent', ?)").run(status);
+      db.prepare(
+        "INSERT INTO orchestration_v2_projection_runs VALUES ('parent', ?, 'live', 1)",
+      ).run(status);
       assert.equal(await guestHasWork(file), status !== "completed");
     }
-    db.prepare("INSERT INTO orchestration_v2_projection_provider_threads VALUES ('live', ?)").run(
-      JSON.stringify({ pendingBackgroundTasks: [{}] }),
-    );
+    db.prepare(
+      "INSERT INTO orchestration_v2_projection_provider_threads VALUES ('live', ?, 'active')",
+    ).run(JSON.stringify({ pendingBackgroundTasks: [{}] }));
     assert.isTrue(await guestHasWork(file));
     db.exec("UPDATE orchestration_v2_projection_provider_threads SET thread_id = 'deleted'");
     assert.isFalse(await guestHasWork(file));
 
     db.exec(`
-      INSERT INTO orchestration_v2_projection_provider_threads VALUES ('live', '{"pendingBackgroundTasks":[]}');
+      INSERT INTO orchestration_v2_projection_provider_threads VALUES ('live', '{"pendingBackgroundTasks":[]}', 'active');
       INSERT INTO orchestration_v2_projection_subagents VALUES
         ('deleted', 'provider_native', 'running'),
         ('archived', 'provider_native', 'running'),
@@ -61,7 +63,7 @@ it("only permits an automatic upgrade with readable, idle projections", async ()
     db.exec("UPDATE orchestration_v2_projection_turn_items SET status = 'completed'");
     assert.isFalse(await guestHasWork(file));
     db.exec(`
-      INSERT INTO orchestration_v2_projection_runs VALUES ('rewound','rolled_back');
+      INSERT INTO orchestration_v2_projection_runs VALUES ('rewound','rolled_back','live',0);
       INSERT INTO orchestration_v2_projection_turn_items VALUES
         ('live','rewound','command_execution','running','{}'),
         ('deleted','parent','command_execution','running','{}'),
@@ -80,6 +82,31 @@ it("only permits an automatic upgrade with readable, idle projections", async ()
     assert.isTrue(await guestHasWork(file));
     db.exec(
       "UPDATE orchestration_v2_projection_turn_items SET status='cancelled' WHERE run_id IS NULL",
+    );
+    assert.isFalse(await guestHasWork(file));
+
+    // A rollback ends stale background work unless the active provider kept it.
+    db.exec(`
+      INSERT INTO orchestration_v2_projection_runs VALUES ('latest','rolled_back','live',2);
+      INSERT INTO orchestration_v2_projection_provider_threads VALUES
+        ('live','{"rollbackKeptBackgroundWork":true,"pendingBackgroundTasks":[{}]}','old');
+      UPDATE orchestration_v2_projection_provider_threads
+        SET payload_json='{"pendingBackgroundTasks":[{}]}' WHERE thread_id='live' AND provider_thread_id='active';
+    `);
+    assert.isFalse(await guestHasWork(file));
+    db.exec(`UPDATE orchestration_v2_projection_provider_threads
+      SET payload_json='{"rollbackKeptBackgroundWork":true,"pendingBackgroundTasks":[{}]}'
+      WHERE thread_id='live' AND provider_thread_id='active'`);
+    assert.isTrue(await guestHasWork(file));
+    db.exec(`UPDATE orchestration_v2_projection_provider_threads
+      SET payload_json='{"rollbackKeptBackgroundWork":true}' WHERE thread_id='live' AND provider_thread_id='active'`);
+    assert.isFalse(await guestHasWork(file));
+    db.exec(
+      "UPDATE orchestration_v2_projection_turn_items SET status='running' WHERE run_id IS NULL",
+    );
+    assert.isTrue(await guestHasWork(file));
+    db.exec(
+      "UPDATE orchestration_v2_projection_threads SET active_provider_thread_id=NULL WHERE thread_id='live'",
     );
     assert.isFalse(await guestHasWork(file));
   } finally {
