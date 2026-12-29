@@ -108,12 +108,20 @@ export function createDesktopGateway(options: {
   function allowed(req: NodeHttp.IncomingMessage) {
     const origin = req.headers.origin;
     const sameOrigin = origin === (options.tls ? "https://" : "http://") + req.headers.host;
+    // A signed iframe navigation has no Origin, but Chromium sends Sec-Fetch-Site.
+    const assetFrame =
+      req.method === "GET" &&
+      origin === undefined &&
+      req.headers["sec-fetch-mode"] === "navigate" &&
+      req.headers["sec-fetch-dest"] === "iframe" &&
+      /^\/desktop\/[\w-]{1,128}\/api\/assets\/[^/?]+\/[^/?]+(?:\?|$)/.test(req.url ?? "");
     const deviceViewer =
       /^\/desktop\/[\w-]+\/api\/device-hub\//.test(req.url ?? "") &&
       (sameOrigin || (!origin && req.headers["sec-fetch-site"] === "same-origin"));
     return (
       options.clients.has(req.socket.remoteAddress ?? "") &&
-      (deviceViewer ||
+      (assetFrame ||
+        deviceViewer ||
         origin === "t3code://app" ||
         origin === "t3code-dev://app" ||
         (!req.headers["sec-fetch-site"] &&
@@ -159,7 +167,7 @@ export function createDesktopGateway(options: {
         );
         res.setHeader(
           "Access-Control-Allow-Headers",
-          "authorization, dpop, b3, traceparent, content-type, content-encoding, range, if-none-match, if-modified-since, x-t3-orchestration-protocol",
+          "authorization, dpop, b3, traceparent, content-type, content-encoding, range, if-range, if-none-match, if-modified-since, x-t3-orchestration-protocol",
         );
         res.writeHead(204).end();
         return;
@@ -338,11 +346,22 @@ function forwardHeaders(req: NodeHttp.IncomingMessage, upgrade: boolean, path = 
         ? !/^(?:host$|connection$|keep-alive$|te$|trailer$|transfer-encoding$|upgrade$|cookie$|origin$|referer$|expect$|forwarded$|via$|proxy-|x-forwarded-|x-real-ip$|x-t3-|sec-)/i.test(
             key,
           )
-        : /^(authorization|dpop|accept|accept-encoding|content-type|content-encoding|content-length|range|if-none-match|if-modified-since|x-t3-orchestration-protocol|user-agent|sec-websocket-.*)$/i.test(
+        : /^(authorization|dpop|accept|accept-encoding|content-type|content-encoding|content-length|range|if-range|if-none-match|if-modified-since|x-t3-orchestration-protocol|user-agent|sec-websocket-.*)$/i.test(
             key,
           ))
     )
       headers[key] = value;
+  }
+  if (path.startsWith("/api/assets/")) {
+    // Older hosts assume missing fetch metadata means an iframe navigation.
+    // Require both signals before allowing a document proof through the gateway.
+    for (const name of ["origin", "sec-fetch-mode", "sec-fetch-dest", "sec-fetch-site"]) {
+      const value = req.headers[name];
+      if (typeof value === "string" && !hopHeaders.has(name)) headers[name] = value;
+    }
+    headers["sec-fetch-mode"] ??= "cors";
+    headers["sec-fetch-dest"] ??= "empty";
+    if (req.headers.origin !== undefined && !headers.origin) headers["sec-fetch-mode"] = "cors";
   }
   if (upgrade) {
     headers.connection = "Upgrade";

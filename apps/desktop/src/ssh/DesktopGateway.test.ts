@@ -61,6 +61,69 @@ describe("Desktop gateway", () => {
     expect(gatewayOrigin("http://user:pass@host/")).toBeNull();
     expect(gatewayOrigin("file:///")).toBeNull();
   });
+  it("forwards conditional asset ranges and distinguishes iframe navigations from fetches", async () => {
+    const host = NodeHttp.createServer((req, res) => {
+      res.end(JSON.stringify(req.headers));
+    });
+    const origin = new URL("http://127.0.0.1:" + (await listen(host)));
+    const gateway = createDesktopGateway({
+      clients: new Map([["127.0.0.1", secret]]),
+      active: () => [{ id: "one", origin, pair: async () => null }],
+    });
+    const port = await listen(gateway.server);
+    const request = (headers: Record<string, string>, method = "GET") =>
+      new Promise<Record<string, string>>((resolve, reject) => {
+        const req = NodeHttp.request(
+          {
+            host: "127.0.0.1",
+            port,
+            path: "/desktop/one/api/assets/signed/app.html",
+            headers,
+            method,
+          },
+          (res) => {
+            let body = "";
+            res.on("data", (chunk) => {
+              body += chunk;
+            });
+            res.on("end", () => {
+              if (method === "OPTIONS")
+                return resolve({ allowed: String(res.headers["access-control-allow-headers"]) });
+              if (res.statusCode !== 200)
+                return reject(new Error("Unexpected status " + res.statusCode));
+              resolve(JSON.parse(body));
+            });
+          },
+        );
+        req.on("error", reject);
+        req.end();
+      });
+    try {
+      expect((await request({}, "OPTIONS")).allowed).toContain("if-range");
+      const fetchHeaders = {
+        origin: "t3code://app",
+        "sec-fetch-mode": "cors",
+        "sec-fetch-dest": "empty",
+        range: "bytes=100-",
+        "if-range": '"old"',
+      };
+      expect(await request(fetchHeaders)).toMatchObject(fetchHeaders);
+      const frame = {
+        "sec-fetch-mode": "navigate",
+        "sec-fetch-dest": "iframe",
+        "sec-fetch-site": "cross-site",
+      };
+      expect(await request(frame)).toMatchObject(frame);
+      expect(await request({})).toMatchObject({
+        "sec-fetch-mode": "cors",
+        "sec-fetch-dest": "empty",
+      });
+      expect((await request({ "sec-fetch-mode": "navigate" }))["sec-fetch-dest"]).toBe("empty");
+    } finally {
+      gateway.close();
+      host.close();
+    }
+  });
   it("discovers only active forwards, protects pairing and relays both protocols", async () => {
     const host = NodeHttp.createServer((req, res) => {
       if (req.url === "/api/encoding") return res.end(req.headers["accept-encoding"]);
