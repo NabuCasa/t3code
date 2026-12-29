@@ -219,6 +219,18 @@ export async function guestHasWork(runtimeFile: string) {
         JOIN orchestration_v2_projection_threads AS owner ON owner.thread_id = agent.thread_id
         WHERE agent.origin = 'provider_native' AND agent.status IN ('pending','running','waiting')
           AND owner.deleted_at IS NULL AND owner.archived_at IS NULL
+        UNION ALL
+        -- Match pendingBackgroundTurnItems even after the provider settles the run.
+        SELECT 1 FROM orchestration_v2_projection_turn_items AS item
+        JOIN orchestration_v2_projection_threads AS owner ON owner.thread_id = item.thread_id
+        LEFT JOIN orchestration_v2_projection_runs AS run ON run.run_id = item.run_id
+        WHERE item.type IN ('command_execution', 'dynamic_tool', 'subagent')
+          -- Repeat the shell pending index predicate so SQLite can skip historical items.
+          AND item.status NOT IN ('completed', 'interrupted', 'failed', 'cancelled')
+          AND item.status IN ('pending', 'running', 'waiting')
+          AND owner.deleted_at IS NULL AND owner.archived_at IS NULL
+          AND (item.run_id IS NULL OR run.status <> 'rolled_back')
+          AND (item.type <> 'dynamic_tool' OR json_type(item.payload_json, '$.input.persistent') IS NOT 'true')
         LIMIT 1
       `)
         .get();

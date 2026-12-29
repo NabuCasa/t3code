@@ -17,7 +17,8 @@ it("only permits an automatic upgrade with readable, idle projections", async ()
   try {
     assert.isTrue(await guestHasWork(file));
     db.exec(`
-      CREATE TABLE orchestration_v2_projection_runs(status TEXT);
+      CREATE TABLE orchestration_v2_projection_runs(run_id TEXT PRIMARY KEY, status TEXT);
+      CREATE TABLE orchestration_v2_projection_turn_items(thread_id TEXT,run_id TEXT,type TEXT,status TEXT,payload_json TEXT);
       CREATE TABLE orchestration_v2_projection_provider_threads(thread_id TEXT, payload_json TEXT);
       CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY, deleted_at TEXT, archived_at TEXT);
       CREATE TABLE orchestration_v2_projection_subagents(thread_id TEXT, origin TEXT, status TEXT);
@@ -26,7 +27,7 @@ it("only permits an automatic upgrade with readable, idle projections", async ()
     `);
     for (const status of ["queued", "preparing", "starting", "running", "waiting", "completed"]) {
       db.exec("DELETE FROM orchestration_v2_projection_runs");
-      db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?)").run(status);
+      db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES ('parent', ?)").run(status);
       assert.equal(await guestHasWork(file), status !== "completed");
     }
     db.prepare("INSERT INTO orchestration_v2_projection_provider_threads VALUES ('live', ?)").run(
@@ -50,6 +51,37 @@ it("only permits an automatic upgrade with readable, idle projections", async ()
       ).run(status);
       assert.equal(await guestHasWork(file), status !== "completed");
     }
+
+    // Codex can finish the parent turn without adding a task to the provider roster.
+    db.exec(`
+      INSERT INTO orchestration_v2_projection_turn_items VALUES
+        ('live','parent','command_execution','running','{}');
+    `);
+    assert.isTrue(await guestHasWork(file));
+    db.exec("UPDATE orchestration_v2_projection_turn_items SET status = 'completed'");
+    assert.isFalse(await guestHasWork(file));
+    db.exec(`
+      INSERT INTO orchestration_v2_projection_runs VALUES ('rewound','rolled_back');
+      INSERT INTO orchestration_v2_projection_turn_items VALUES
+        ('live','rewound','command_execution','running','{}'),
+        ('deleted','parent','command_execution','running','{}'),
+        ('archived','parent','command_execution','running','{}'),
+        ('live','parent','dynamic_tool','running','{"input":{"persistent":true}}'),
+        ('live','parent','plan','running','{}');
+    `);
+    assert.isFalse(await guestHasWork(file));
+    db.exec(
+      "INSERT INTO orchestration_v2_projection_turn_items VALUES ('live',NULL,'dynamic_tool','waiting','{}')",
+    );
+    assert.isTrue(await guestHasWork(file));
+    db.exec(
+      "UPDATE orchestration_v2_projection_turn_items SET type='subagent', status='pending' WHERE run_id IS NULL",
+    );
+    assert.isTrue(await guestHasWork(file));
+    db.exec(
+      "UPDATE orchestration_v2_projection_turn_items SET status='cancelled' WHERE run_id IS NULL",
+    );
+    assert.isFalse(await guestHasWork(file));
   } finally {
     db.close();
     NodeFS.rmSync(dir, { recursive: true, force: true });
