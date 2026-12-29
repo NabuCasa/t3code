@@ -63,11 +63,16 @@ describe("Desktop gateway", () => {
   });
   it("discovers only active forwards, protects pairing and relays both protocols", async () => {
     const host = NodeHttp.createServer((req, res) => {
+      if (req.url === "/api/encoding") return res.end(req.headers["accept-encoding"]);
       res.setHeader("Access-Control-Expose-Headers", "x-host-header");
       if (req.url?.startsWith("/api/hooks/")) return res.end(JSON.stringify(req.headers));
       res.end(req.url + " " + req.headers.authorization);
     });
     host.on("upgrade", (req, socket) => {
+      if (req.url === "/api/preview/tunnel?probe")
+        return socket.end(
+          "HTTP/1.1 404 Not Found\r\nx-t3-tunnel-port-refused: 1\r\nx-private: secret\r\nContent-Length: 0\r\n\r\n",
+        );
       socket.write(
         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n" +
           req.url,
@@ -88,6 +93,8 @@ describe("Desktop gateway", () => {
     });
     const port = await listen(gateway.server);
     const agent = new NodeHttp.Agent({ keepAlive: true, maxSockets: 1 });
+    const ports: (number | undefined)[] = [];
+    gateway.server.on("request", (req) => ports.push(req.socket.remotePort));
     const counts: number[] = [];
     gateway.server.on("request", (req) => counts.push(req.socket.listenerCount("close")));
     const send = (path: string, token: string, method = "POST", localAddress = "127.0.0.1") =>
@@ -102,6 +109,7 @@ describe("Desktop gateway", () => {
             agent,
             headers: {
               authorization: "Bearer " + token,
+              "accept-encoding": "gzip, br",
               "x-custom-signature": "signed",
               "x-forwarded-for": "fake",
               connection: "keep-alive, x-hop",
@@ -152,7 +160,41 @@ describe("Desktop gateway", () => {
       expect(hook["x-forwarded-for"]).toBeUndefined();
       expect(hook["x-hop"]).toBeUndefined();
       for (let i = 0; i < 15; i++) await send("/desktop/one/api/auth/session", "phone", "GET");
+      expect(new Set(ports.slice(-15)).size).toBe(1);
       expect(new Set(counts.slice(-15)).size).toBe(1);
+      expect(await send("/desktop/one/api/encoding", "phone", "GET")).toBe("200 gzip, br");
+      const deviceStatus = (origin: string) =>
+        new Promise<number | undefined>((resolve, reject) => {
+          NodeHttp.get(
+            {
+              host: "127.0.0.1",
+              port,
+              path: "/desktop/one/api/device-hub/frame?wsTicket=test",
+              headers: { origin, "sec-fetch-site": "same-origin" },
+            },
+            (res) => {
+              res.resume();
+              resolve(res.statusCode);
+            },
+          ).on("error", reject);
+        });
+      expect(await deviceStatus("http://127.0.0.1:" + port)).toBe(200);
+      expect(await deviceStatus("null")).toBe(403);
+      const refusal = await new Promise<NodeHttp.IncomingMessage>((resolve, reject) => {
+        NodeHttp.get(
+          {
+            host: "127.0.0.1",
+            port,
+            path: "/desktop/two/api/preview/tunnel?probe",
+            headers: { connection: "Upgrade", upgrade: "websocket" },
+          },
+          resolve,
+        ).on("error", reject);
+      });
+      refusal.resume();
+      expect(refusal.statusCode).toBe(404);
+      expect(refusal.headers["x-t3-tunnel-port-refused"]).toBe("1");
+      expect(refusal.headers["x-private"]).toBeUndefined();
       expect(await send("/desktop/one/other", "phone")).toBe("404 ");
       for (const path of [
         "/ws",
@@ -168,7 +210,13 @@ describe("Desktop gateway", () => {
             host: "127.0.0.1",
             port,
             path: "/desktop/two" + path + "?ticket=test",
-            headers: { upgrade: "websocket", connection: "Upgrade" },
+            headers: {
+              upgrade: "websocket",
+              connection: "Upgrade",
+              ...(path.startsWith("/api/device-hub/")
+                ? { origin: "http://127.0.0.1:" + port, "sec-fetch-site": "same-origin" }
+                : {}),
+            },
           });
           req.on("error", reject);
           req.on("upgrade", (_, socket, head) => {

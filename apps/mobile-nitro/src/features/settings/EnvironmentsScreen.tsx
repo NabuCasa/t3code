@@ -1,8 +1,10 @@
+import { useIsFocused } from "../../lib/screenState.ts";
+import { Pressable } from "../../ui/Pressable.tsx";
 import { useAtomValue } from "@effect/atom-react";
 import { hasRelayRoute } from "@t3tools/client-runtime/connection";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { useNavigation } from "nitro-ui-navigation";
 import type { StackNavigationProp } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
@@ -11,7 +13,7 @@ import { msg } from "gt-i18n";
 import { useMessages } from "../../i18n/messages.ts";
 import type { SettingsRoutes } from "../../routes.ts";
 import { cloudAccountAtom, relayEnvironmentDiscovery } from "../../state/cloud.ts";
-import { environmentPresentations } from "../../state/environments.ts";
+import { desktopGateways, environmentPresentations } from "../../state/environments.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { NavigationBar } from "../../ui/NavigationBar.tsx";
@@ -27,6 +29,22 @@ export function EnvironmentsScreen() {
   const presentations = [...useAtomValue(environmentPresentations.presentationsAtom).values()];
   const signedIn = useAtomValue(cloudAccountAtom) !== null;
   const [refreshing, setRefreshing] = useState(false);
+  const focused = useIsFocused();
+  const [gateways, setGateways] = useState<readonly string[]>([]);
+  useEffect(() => {
+    if (!focused) return;
+    let active = true;
+    void runAtomCommand(appAtomRegistry, desktopGateways, null).then((result) => {
+      if (active && result._tag === "Success") setGateways(result.value);
+    });
+    return () => {
+      active = false;
+    };
+  }, [focused]);
+  const forgetGateway = async (base: string) => {
+    const result = await runAtomCommand(appAtomRegistry, desktopGateways, base);
+    if (result._tag === "Success") setGateways(result.value);
+  };
   const pinned = presentations.filter((presentation) => presentation.entry.pinned === true);
   const local = presentations.filter(
     (presentation) => presentation.entry.pinned !== true && !hasRelayRoute(presentation.entry),
@@ -96,6 +114,28 @@ export function EnvironmentsScreen() {
         background={theme.screen}
         {...(signedIn ? { refreshControl: { refreshing, onRefresh: refresh } } : {})}
       >
+        {gateways.length > 0 ? (
+          <View key="gateways" layout={{ gap: 12, paddingBottom: 20 }}>
+            <Text fontSize={14} fontWeight="bold" color={theme.secondary}>
+              {m(msg("Desktop gateways"))}
+            </Text>
+            {gateways.map((base) => (
+              <View key={base} layout={{ gap: 6 }}>
+                <Text fontSize={14} color={theme.secondary} numberOfLines={0}>
+                  {base}
+                </Text>
+                <Pressable
+                  onPress={() => void forgetGateway(base)}
+                  layout={{ paddingVertical: 10 }}
+                >
+                  <Text fontSize={15} color={theme.working}>
+                    {m(msg("Forget"))}
+                  </Text>
+                </Pressable>
+              </View>
+            ))}
+          </View>
+        ) : null}
         {pinned.length > 0 ? (
           <View key="pinned" layout={{ gap: 12, paddingBottom: local.length > 0 ? 20 : 0 }}>
             <Text

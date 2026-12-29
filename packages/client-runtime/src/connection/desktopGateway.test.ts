@@ -1,3 +1,7 @@
+import { prepareBearerConnectionUpdate } from "./onboarding.ts";
+import { BearerConnectionTarget } from "./model.ts";
+import { BearerConnectionProfile, BearerConnectionCredential } from "./catalog.ts";
+import * as Option from "effect/Option";
 import { webhookAddress } from "../webhookAddress.ts";
 import { recordGatewayOrigin, gatewayProofUrl } from "../environment/endpoint.ts";
 import { resolveAssetUrl } from "../state/assetUrlMinter.ts";
@@ -10,6 +14,35 @@ import { gatewayAddress, gatewayTarget, listGateway, pairGateway } from "./deskt
 
 describe("desktop gateway pairing", () => {
   const base = "https://bluefin.example.ts.net:47338/";
+  it.effect("preserves both gateway endpoints when saving the displayed address", () =>
+    Effect.gen(function* () {
+      const environmentId = EnvironmentId.make("two");
+      const common = { environmentId, connectionId: "two", label: "Two" };
+      const { httpBaseUrl, wsBaseUrl } = gatewayTarget(base, environmentId, "test");
+      const profile = new BearerConnectionProfile({ ...common, httpBaseUrl, wsBaseUrl });
+      const entry = Option.some({
+        target: new BearerConnectionTarget(common),
+        profile: Option.some(profile),
+        enabled: true,
+      });
+      const credential = Option.some(new BearerConnectionCredential({ token: "test" }));
+      const saved = yield* prepareBearerConnectionUpdate({
+        input: { environmentId, httpBaseUrl },
+        entry,
+        credential,
+      });
+      expect(saved.profile).toEqual(profile);
+      expect(
+        yield* Effect.isFailure(
+          prepareBearerConnectionUpdate({
+            input: { environmentId, httpBaseUrl: base },
+            entry,
+            credential,
+          }),
+        ),
+      ).toBe(true);
+    }),
+  );
   it("keeps signed API links on their route without rewriting absolute links", () => {
     const route = base + "desktop/one/";
     expect(resolveAssetUrl(route, "/api/assets/token/icon?signature=a%2Bb")).toBe(

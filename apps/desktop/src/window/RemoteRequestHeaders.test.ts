@@ -131,3 +131,28 @@ describe("RemoteRequestHeaders", () => {
     );
   });
 });
+
+it("preserves gateway fetch origins and attests only trusted main-frame media", () => {
+  const policy = { ...packagedPolicy, desktopOrigin: "t3code-dev://app" };
+  const input = {
+    url: "https://bluefin.example.ts.net:47338/desktop/one/api/assets/sig/icon",
+    webContentsId: 42,
+    frame: { parent: null, url: "t3code-dev://app/" },
+    requestHeaders: { "Sec-Fetch-Dest": "image" },
+  };
+  assert.equal(stripDesktopOriginHeaders(policy, input)?.Origin, policy.desktopOrigin);
+  assert.isUndefined(
+    stripDesktopOriginHeaders(policy, {
+      ...input,
+      frame: { parent: null, url: "https://untrusted.example/" },
+    }),
+  );
+  assert.isUndefined(stripDesktopOriginHeaders(policy, { ...input, frame: null }));
+  assert.isUndefined(
+    stripDesktopOriginHeaders(policy, {
+      ...input,
+      url: "https://bluefin.example.ts.net:47338/desktop",
+      requestHeaders: { Origin: policy.desktopOrigin },
+    }),
+  );
+});

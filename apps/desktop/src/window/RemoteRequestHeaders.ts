@@ -16,7 +16,7 @@ export interface MainWindowRequestHeaderPolicy {
 export interface MainWindowRequestHeaderDetails {
   readonly url: string;
   readonly webContentsId?: number | undefined;
-  readonly frame?: { readonly parent: unknown } | null | undefined;
+  readonly frame?: { readonly parent: unknown; readonly url?: string } | null | undefined;
   readonly requestHeaders: Record<string, string>;
 }
 
@@ -94,6 +94,29 @@ export function stripDesktopOriginHeaders(
 ): Record<string, string> | undefined {
   if (details.webContentsId !== policy.mainWebContentsId) return undefined;
   if (isSubframe(details)) return undefined;
+  const gateway = URL.parse(details.url);
+  if (
+    gateway &&
+    /^(https|wss):$/.test(gateway.protocol) &&
+    gateway.port === "47338" &&
+    gateway.hostname.endsWith(".ts.net") &&
+    /^\/desktop(?:\/|$)/.test(gateway.pathname)
+  ) {
+    // A media tag may omit Origin. Only attest requests from the app document itself.
+    const frame = details.frame;
+    if (
+      frame &&
+      frame.url?.startsWith(policy.desktopOrigin + "/") &&
+      !Object.keys(details.requestHeaders).some((name) => name.toLowerCase() === "origin") &&
+      Object.entries(details.requestHeaders).some(
+        ([name, value]) =>
+          name.toLowerCase() === "sec-fetch-dest" && ["image", "audio", "video"].includes(value),
+      )
+    ) {
+      return { ...details.requestHeaders, Origin: policy.desktopOrigin };
+    }
+    return undefined;
+  }
   if (!hasExactDesktopOriginHeader(details.requestHeaders, policy.desktopOrigin)) {
     return undefined;
   }

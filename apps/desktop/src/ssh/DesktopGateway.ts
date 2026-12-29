@@ -107,9 +107,14 @@ export function createDesktopGateway(options: {
   const find = (id: string) => options.active().find((entry) => entry.id === id);
   function allowed(req: NodeHttp.IncomingMessage) {
     const origin = req.headers.origin;
+    const sameOrigin = origin === (options.tls ? "https://" : "http://") + req.headers.host;
+    const deviceViewer =
+      /^\/desktop\/[\w-]+\/api\/device-hub\//.test(req.url ?? "") &&
+      (sameOrigin || (!origin && req.headers["sec-fetch-site"] === "same-origin"));
     return (
       options.clients.has(req.socket.remoteAddress ?? "") &&
-      (origin === "t3code://app" ||
+      (deviceViewer ||
+        origin === "t3code://app" ||
         origin === "t3code-dev://app" ||
         (!req.headers["sec-fetch-site"] &&
           (!origin || origin === (options.tls ? "https://" : "http://") + req.headers.host)))
@@ -139,7 +144,7 @@ export function createDesktopGateway(options: {
     };
     const handle = async () => {
       if (!allowed(req)) return fail(403);
-      // Electron removes its synthetic Origin from native requests. Never reflect a web origin.
+      // Never reflect an arbitrary web origin.
       res.setHeader(
         "Access-Control-Allow-Origin",
         req.headers.origin === "t3code-dev://app" ? "t3code-dev://app" : "t3code://app",
@@ -190,6 +195,24 @@ export function createDesktopGateway(options: {
           agent: false,
         },
         (reply) => {
+          const connectionTokens =
+            reply.headers.connection
+              ?.toLowerCase()
+              .split(",")
+              .map((name) => name.trim()) ?? [];
+          for (const name of [
+            "connection",
+            "keep-alive",
+            "proxy-authenticate",
+            "proxy-authorization",
+            "proxy-connection",
+            "te",
+            "trailer",
+            "transfer-encoding",
+            "upgrade",
+            ...connectionTokens,
+          ])
+            delete reply.headers[name];
           const upstreamExposed = reply.headers["access-control-expose-headers"];
           if (upstreamExposed)
             reply.headers["access-control-expose-headers"] = upstreamExposed + ", " + exposed;
@@ -240,6 +263,21 @@ export function createDesktopGateway(options: {
       upstream.on("error", () => socket.destroy());
       upstream.on("response", (reply) => {
         reply.destroy();
+        const status = reply.statusCode;
+        if (
+          match[2]!.split("?")[0] === "/api/preview/tunnel" &&
+          (status === 403 || status === 404) &&
+          reply.headers["x-t3-tunnel-port-refused"] === "1"
+        ) {
+          socket.end(
+            "HTTP/1.1 " +
+              status +
+              " " +
+              NodeHttp.STATUS_CODES[status] +
+              "\r\nConnection: close\r\nContent-Length: 0\r\nx-t3-tunnel-port-refused: 1\r\n\r\n",
+          );
+          return;
+        }
         socket.destroy();
       });
       upstream.on("upgrade", (reply, peer, pending) => {
@@ -300,7 +338,7 @@ function forwardHeaders(req: NodeHttp.IncomingMessage, upgrade: boolean, path = 
         ? !/^(?:host$|connection$|keep-alive$|te$|trailer$|transfer-encoding$|upgrade$|cookie$|origin$|referer$|expect$|forwarded$|via$|proxy-|x-forwarded-|x-real-ip$|x-t3-|sec-)/i.test(
             key,
           )
-        : /^(authorization|dpop|accept|content-type|content-encoding|content-length|range|if-none-match|if-modified-since|x-t3-orchestration-protocol|user-agent|sec-websocket-.*)$/i.test(
+        : /^(authorization|dpop|accept|accept-encoding|content-type|content-encoding|content-length|range|if-none-match|if-modified-since|x-t3-orchestration-protocol|user-agent|sec-websocket-.*)$/i.test(
             key,
           ))
     )

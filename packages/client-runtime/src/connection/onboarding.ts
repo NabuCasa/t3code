@@ -1,5 +1,6 @@
 import {
   gatewayCode,
+  gatewayAddress,
   gatewayTarget,
   gatewayError,
   listGateway,
@@ -270,25 +271,14 @@ const syncGateway = Effect.fn("desktopGateway.sync")(function* (
     [...new Set(ids)],
     (id) =>
       Effect.gen(function* () {
-        const existing = saved.get(id);
-        if (existing) {
-          const sameGateway = connectionRoutes(existing).some((route) => {
-            const profile = Option.getOrNull(route.profile);
-            return (
-              profile?._tag === "BearerConnectionProfile" &&
-              profile.httpBaseUrl === new URL("/desktop/" + id + "/", base).toString()
-            );
-          });
-          if (!sameGateway) return undefined;
-          if (automatic) return id;
-        }
-        if (removed.includes(id)) return undefined;
+        // A discovery key authorizes new imports. It never replaces a host session.
+        if (saved.has(id) || removed.includes(id)) return undefined;
         const registration = yield* preparePairingRegistration(
           { expectedEnvironmentId: id },
           { base, code, id },
         );
         const accepted = yield* registry.register(registration, {
-          gateway: { base, code, automatic },
+          gateway: { base, code },
           knownAddressOnly: true,
         });
         return accepted ? id : undefined;
@@ -317,7 +307,42 @@ const registerPairingConnection = Effect.fn(
 )(function* (input: PairingConnectionInput) {
   const target = yield* resolvePairingTarget(input);
   if (gatewayCode.test(target.credential)) {
-    if (input.expectedEnvironmentId !== undefined) return yield* gatewayError();
+    // Only a pairing action targeting this specific saved route may repair its session.
+    if (input.expectedEnvironmentId !== undefined) {
+      const id = input.expectedEnvironmentId;
+      const base = new URL(target.httpBaseUrl).origin;
+      const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+      const saved = (yield* SubscriptionRef.get(registry.entries)).get(id);
+      const credentials = yield* ConnectionCredentialStore.ConnectionCredentialStore;
+      if (
+        !saved ||
+        !credentials.gateways ||
+        !(yield* credentials.gateways).some(
+          (item) => item.base === base && item.code === target.credential,
+        ) ||
+        !connectionRoutes(saved).some((route) => {
+          const profile = Option.getOrNull(route.profile);
+          return (
+            profile?._tag === "BearerConnectionProfile" &&
+            profile.httpBaseUrl === base + "/desktop/" + id + "/"
+          );
+        })
+      )
+        return yield* gatewayError();
+      const registration = yield* preparePairingRegistration(input, {
+        base,
+        code: target.credential,
+        id,
+      });
+      if (
+        !(yield* registry.register(registration, {
+          knownAddressOnly: true,
+          gateway: { base, code: target.credential, repair: true },
+        }))
+      )
+        return yield* gatewayError();
+      return id;
+    }
     return yield* syncGateway(new URL(target.httpBaseUrl).origin, target.credential, false);
   }
   const registration = yield* preparePairingRegistration(input);
@@ -529,6 +554,23 @@ export const prepareBearerConnectionUpdate = Effect.fn(
     });
   }
 
+  // Gateway credentials belong to one host behind the origin. Never normalize its path away.
+  const savedProfile = entry.profile.value;
+  if (
+    gatewayAddress(savedProfile.httpBaseUrl) &&
+    new URL(savedProfile.httpBaseUrl).pathname.startsWith("/desktop/")
+  ) {
+    if (
+      options.input.httpBaseUrl.trim().replace(/\/$/, "") !==
+      savedProfile.httpBaseUrl.replace(/\/$/, "")
+    )
+      return yield* gatewayError();
+    return new BearerConnectionRegistration({
+      target: entry.target,
+      profile: savedProfile,
+      credential: credential.value,
+    });
+  }
   // The server names itself, so a new address keeps the saved name.
   const label = entry.target.label;
   const httpBaseUrl = yield* Effect.try({

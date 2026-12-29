@@ -83,3 +83,12 @@ export const pairRouteDirectly = createRuntimeCommand(connectionAtomRuntime, {
       Effect.flatMap((onboarding) => onboarding.pairDirectly(input)),
     ),
 });
+
+export const desktopGateways = createRuntimeCommand(connectionAtomRuntime, {
+  label: "nitro:connection:desktop-gateways",
+  concurrency: { mode: "singleFlight", key: (forget: string | null) => forget ?? "list" },
+  execute: (forget: string | null) =>
+    ConnectionOnboarding.ConnectionOnboarding.pipe(
+      Effect.flatMap((service) => service.desktopGateways(forget)),
+    ),
+});
