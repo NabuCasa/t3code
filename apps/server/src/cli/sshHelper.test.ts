@@ -5,6 +5,10 @@ import * as NodeHttp from "node:http";
 import type * as NodeNet from "node:net";
 
 import { assert, it } from "@effect/vitest";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import { vi } from "vite-plus/test";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
@@ -95,24 +99,57 @@ it("only permits an automatic upgrade with readable, idle projections", async ()
 
     // A settled command can leave a server listening in its own process group.
     if (HostProcess.Platform.defaultValue() === "linux") {
+      // Limit the real socket table to this fixture. Unrelated inaccessible
+      // listeners on the test host would correctly defer a guest upgrade.
+      const ports = new Set<number>();
+      const services = Layer.effect(
+        FileSystem.FileSystem,
+        Effect.map(Effect.service(FileSystem.FileSystem), (real) =>
+          FileSystem.FileSystem.of({
+            ...real,
+            readFileString: (path, encoding) => {
+              const read = real.readFileString(path, encoding);
+              if (!path.startsWith("/proc/net/tcp")) return read;
+              return read.pipe(
+                Effect.map((table) =>
+                  table
+                    .split("\n")
+                    .filter(
+                      (line, i) =>
+                        i === 0 ||
+                        ports.has(
+                          Number.parseInt(line.trim().split(/\s+/)[1]?.split(":")[1] ?? "", 16),
+                        ),
+                    )
+                    .join("\n"),
+                ),
+              );
+            },
+          }),
+        ),
+      ).pipe(Layer.provideMerge(NodeServices.layer));
+      const check = (pid: number) => guestHasWork(file, pid, services);
       const child = NodeChildProcess.spawn(
         process.execPath,
-        ["-e", 'require("node:net").createServer().listen(0,"127.0.0.1",()=>console.log("ready"))'],
+        [
+          "-e",
+          'require("node:net").createServer().listen(0,"127.0.0.1",function(){console.log(this.address().port)})',
+        ],
         { detached: true, env: { T3CODE_THREAD_ID: "live" } },
       );
       const exited = NodeEvents.EventEmitter.once(child, "exit");
       try {
-        await NodeEvents.EventEmitter.once(child.stdout, "data");
+        ports.add(Number((await NodeEvents.EventEmitter.once(child.stdout, "data"))[0]));
         vi.stubEnv("T3CODE_PORT_DISCOVERY", "0");
-        assert.isTrue(await guestHasWork(file, process.ppid));
+        assert.isTrue(await check(process.ppid));
         // A CLI launched directly by the server isn't an agent-started dev server.
-        assert.isFalse(await guestHasWork(file, process.pid));
+        assert.isFalse(await check(process.pid));
       } finally {
         vi.unstubAllEnvs();
         child.kill();
         await exited;
       }
-      assert.isFalse(await guestHasWork(file, process.ppid));
+      assert.isFalse(await check(process.ppid));
 
       // Model the packaged Linux server's launcher and a provider it started.
       // The provider and its MCP server listen before a separate dev server starts.
@@ -126,11 +163,12 @@ it("only permits an automatic upgrade with readable, idle projections", async ()
         NodePath.join(dir, "provider.cjs"),
         `
         const start = (env) => require("node:child_process").spawn(process.execPath, ["-e",
-          'require("node:net").createServer().listen(0,"127.0.0.1",()=>console.log("ready"));process.stdin.resume().on("end",()=>process.exit())'
+          'require("node:net").createServer().listen(0,"127.0.0.1",function(){console.log(this.address().port,process.env.PROVIDER_PORT)});process.stdin.resume().on("end",()=>process.exit())'
         ], {stdio:["pipe","inherit","inherit"], detached:true, env});
         let dev;
         const provider = require("node:net").createServer();
         provider.listen(0, "127.0.0.1", () => {
+          process.env.PROVIDER_PORT = provider.address().port;
           const mcp = start({...process.env, T3CODE_MCP_SERVER:"1"});
           process.stdin.once("data", () => { dev = start(process.env); });
           process.stdin.once("end", () => {
@@ -145,14 +183,18 @@ it("only permits an automatic upgrade with readable, idle projections", async ()
         cwd: dir,
         env: { T3CODE_THREAD_ID: "live" },
       });
+      const readPorts = async () => {
+        const [data] = await NodeEvents.EventEmitter.once(launcher.stdout, "data");
+        for (const port of String(data).trim().split(" ")) ports.add(Number(port));
+      };
       const launcherExit = NodeEvents.EventEmitter.once(launcher, "exit");
       try {
-        await NodeEvents.EventEmitter.once(launcher.stdout, "data");
-        const idle = await guestHasWork(file, process.pid);
+        await readPorts();
+        const idle = await check(process.pid);
         launcher.stdin.write("start");
-        await NodeEvents.EventEmitter.once(launcher.stdout, "data");
+        await readPorts();
         assert.isFalse(idle);
-        assert.isTrue(await guestHasWork(file, process.pid));
+        assert.isTrue(await check(process.pid));
       } finally {
         launcher.stdin.end();
         await launcherExit;

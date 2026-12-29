@@ -223,7 +223,11 @@ function guestLauncherPid(serverPid: number): number | undefined {
 
 // Read the live projections even for guests that predate deferred upgrades.
 // A missing or locked database is not evidence that it is safe to stop.
-export async function guestHasWork(runtimeFile: string, serverPid?: number) {
+export async function guestHasWork(
+  runtimeFile: string,
+  serverPid?: number,
+  services = NodeServices.layer,
+) {
   try {
     const { DatabaseSync } = await import("node:sqlite");
     const db = new DatabaseSync(NodePath.join(NodePath.dirname(runtimeFile), "statev2.sqlite"), {
@@ -319,7 +323,7 @@ export async function guestHasWork(runtimeFile: string, serverPid?: number) {
       const { guestMayHaveAgentServer } = await import("../preview/PortScanner.ts");
       const listening = await Effect.runPromise(
         guestMayHaveAgentServer(serverPid, threads, guestLauncherPid(serverPid)).pipe(
-          Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(NodeServices.layer))),
+          Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(services))),
         ),
       );
       // A new turn can start while the kernel's listener table is being scanned.

@@ -506,6 +506,50 @@ effectIt.effect.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
   },
 );
 
+effectIt.effect.each(["directory", "link", "environment", "readable"] as const)(
+  "requires complete Linux socket ownership for upgrades: %s",
+  (mode) => {
+    const denied = Effect.fail(
+      PlatformError.systemError({
+        _tag: "PermissionDenied",
+        module: "FileSystem",
+        method: mode,
+      }),
+    );
+    const files = FileSystem.layerNoop({
+      readFileString: (path) => {
+        if (path.startsWith("/proc/net/tcp"))
+          return Effect.succeed(PROC_NET_TCP.split("\n").slice(0, 2).join("\n"));
+        if (path.endsWith("/environ") && mode === "environment") return denied;
+        return Effect.succeed("");
+      },
+      readDirectory: (path) =>
+        path === "/proc"
+          ? Effect.succeed(["1234"])
+          : mode === "directory"
+            ? denied
+            : Effect.succeed(["3"]),
+      readLink: () => (mode === "link" ? denied : Effect.succeed("socket:[5001]")),
+    });
+    return Effect.gen(function* () {
+      const busy = yield* PortScanner.guestMayHaveAgentServer(
+        42,
+        new Set([ThreadId.make("thread-agent")]),
+        undefined,
+      );
+      expect(busy).toBe(mode !== "readable");
+    }).pipe(
+      Effect.provide([
+        files,
+        Layer.succeed(HostProcess.Platform, "linux"),
+        Layer.succeed(ProcessRunner.ProcessRunner, {
+          run: () => Effect.succeed(processOutput("")),
+        }),
+      ]),
+    );
+  },
+);
+
 effectIt.effect.each([
   { mode: "missing", fallback: true },
   { mode: "denied", fallback: true },
@@ -609,7 +653,7 @@ effectIt.effect.each([
         new Set([ThreadId.make("thread-agent")]),
         undefined,
       ),
-    ).toBe(mode === "fd-budget-no-lsof" || mode === "probe-error");
+    ).toBe(fallback && mode !== "darwin");
   }).pipe(Effect.provide(layer));
 });
 

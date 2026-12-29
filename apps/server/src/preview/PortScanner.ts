@@ -750,6 +750,7 @@ const makeScanner = Effect.fn("PortDiscovery.make")(function* (
       const environ = yield* fileSystem
         .readFileString(`/proc/${pid}/environ`)
         .pipe(Effect.orElseSucceed(() => null));
+      if (environ === null && purpose === "upgrade") requestedAgentScan += 1;
       const threadId = environ === null ? null : parseEnvironThread(environ);
       if (environ === null || threadId === null) return [pid, null] as const;
       const isDevTools = yield* fileSystem.readFileString(`/proc/${pid}/cmdline`).pipe(
@@ -1125,7 +1126,9 @@ const makeScanner = Effect.fn("PortDiscovery.make")(function* (
       ),
     );
     const found = unseen.size === 0 ? new Map() : yield* findSocketOwners(unseen);
-    if (found === null) return null;
+    // Both descriptor walks skip inaccessible processes. Every listening inode
+    // needs an owner before an upgrade can rule out a running agent server.
+    if (found === null || (purpose === "upgrade" && found.size !== unseen.size)) return null;
     const owners = new Map([...known, ...found].filter(([inode]) => inodes.has(inode)));
     const misses = new Map([...knownMisses].filter(([inode]) => inodes.has(inode)));
     for (const inode of unseen) {
@@ -1334,7 +1337,8 @@ const makeScanner = Effect.fn("PortDiscovery.make")(function* (
     resolveOwners: (pids: ReadonlyArray<number>) => Effect.Effect<ReadonlyMap<number, ServerOwner>>,
   ) {
     const fromProc = yield* scanProcListeners(resolveOwners);
-    if (fromProc !== null) return fromProc;
+    // lsof can silently omit the same inaccessible sockets, even on success.
+    if (fromProc !== null || (purpose === "upgrade" && hostPlatform === "linux")) return fromProc;
     const recoverLsofProbeFailure = recoverProcessProbeFailure("lsof");
     if (yield* Ref.get(lsofMissingRef)) return null;
     const lsofResult = yield* processRunner
