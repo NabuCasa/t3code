@@ -1,3 +1,5 @@
+import { webhookAddress } from "../webhookAddress.ts";
+import { recordGatewayOrigin, gatewayProofUrl } from "../environment/endpoint.ts";
 import { resolveAssetUrl } from "../state/assetUrlMinter.ts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -7,16 +9,37 @@ import { layerRemoteHttpClient } from "../rpc/http.ts";
 import { gatewayAddress, gatewayTarget, listGateway, pairGateway } from "./desktopGateway.ts";
 
 describe("desktop gateway pairing", () => {
-  const base = "http://100.64.1.2:47338/";
+  const base = "https://bluefin.example.ts.net:47338/";
   it("keeps signed API links on their route without rewriting absolute links", () => {
     const route = base + "desktop/one/";
     expect(resolveAssetUrl(route, "/api/assets/token/icon?signature=a%2Bb")).toBe(
       route + "api/assets/token/icon?signature=a%2Bb",
     );
+    expect(resolveAssetUrl(route, "/api/uploads/attachment?token=abc")).toBe(
+      route + "api/uploads/attachment?token=abc",
+    );
     expect(resolveAssetUrl(route, "https://cdn.example/icon")).toBe("https://cdn.example/icon");
+  });
+  it("binds renewal and socket proofs to the current upstream without changing the actual transport", () => {
+    const route = base + "desktop/two/";
+    recordGatewayOrigin(route, "http://127.0.0.1:1234");
+    expect(gatewayProofUrl(route + "oauth/token")).toBe("http://127.0.0.1:1234/oauth/token");
+    recordGatewayOrigin(route, "https://host.test");
+    expect(gatewayProofUrl(route + "ws?ticket=abc")).toBe("https://host.test/ws");
+    recordGatewayOrigin(route, undefined);
+    expect(gatewayProofUrl(route + "ws")).toBe(route + "ws");
+  });
+  it("routes fallback webhooks through the gateway and leaves public URLs alone", () => {
+    const route = base + "desktop/two/";
+    const endpoint = { path: "/api/hook", url: null, hasSecret: true };
+    expect(webhookAddress(endpoint, route).address).toBe(route + "api/hook");
+    expect(webhookAddress({ ...endpoint, url: "https://public.test/hook" }, route).address).toBe(
+      "https://public.test/hook",
+    );
   });
   it("limits discovery to the dedicated private endpoint", () => {
     expect(gatewayAddress(base)).toBe(true);
+    expect(gatewayAddress("http://100.64.1.2:47338")).toBe(false);
     expect(gatewayAddress("http://example.com:47338")).toBe(false);
     expect(gatewayAddress("http://100.64.1.2:5000")).toBe(false);
   });
@@ -43,7 +66,7 @@ describe("desktop gateway pairing", () => {
       yield* Effect.gen(function* () {
         expect(yield* listGateway(base, code)).toEqual([id]);
         const target = gatewayTarget(base, id, yield* pairGateway(base, code, id));
-        expect(target.wsBaseUrl).toBe("ws://100.64.1.2:47338/desktop/two/ws");
+        expect(target.wsBaseUrl).toBe("wss://bluefin.example.ts.net:47338/desktop/two/ws");
         yield* bootstrapRemoteBearerSession(target);
       }).pipe(Effect.provide(layer));
       expect(calls).toEqual(

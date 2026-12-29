@@ -1,3 +1,4 @@
+import { desktopGatewayPrefix } from "./advertisedEndpoint.ts";
 import type { BrowserSearchEngine } from "@t3tools/contracts/settings";
 import * as Schema from "effect/Schema";
 
@@ -29,7 +30,10 @@ export function previewPdfAssetUrl(rawUrl: string, httpBaseUrl: string | null): 
     }
     // The browser may run on the host's loopback address. Fetch signed bytes
     // through this client's environment connection, including remote routes.
-    return new URL(`${url.pathname}${url.search}${url.hash}`, baseUrl).href;
+    return new URL(
+      `${desktopGatewayPrefix(baseUrl)}${url.pathname}${url.search}${url.hash}`,
+      baseUrl,
+    ).href;
   } catch {
     return null;
   }

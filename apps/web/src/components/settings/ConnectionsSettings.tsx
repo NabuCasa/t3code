@@ -1,3 +1,7 @@
+import { desktopGateways } from "../../connection/onboarding";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { RegistryContext } from "@effect/atom-react";
+import { useContext, useEffect } from "react";
 import {
   delegatableScopes,
   endpointDefaultPreferenceKey,
@@ -393,6 +397,25 @@ function ConnectionsSettingsContent({
     if (watched) setNewestPairingLinkId(created.id);
   };
   const [addBackendDialogOpen, setAddBackendDialogOpen] = useState(false);
+  const registry = useContext(RegistryContext);
+  const [gateways, setGateways] = useState<readonly string[]>([]);
+  const visible = !addBackendDialogOpen;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Read saved discovery addresses when returning from pairing.
+  useEffect(() => {
+    if (!visible) return;
+    let active = true;
+    void runAtomCommand(registry, desktopGateways, null).then((result) => {
+      if (active && result._tag === "Success") setGateways(result.value);
+    });
+    return () => {
+      active = false;
+    };
+  }, [registry, visible]);
+  const forgetGateway = async (base: string) => {
+    const result = await runAtomCommand(registry, desktopGateways, base);
+    if (result._tag === "Success") setGateways(result.value);
+  };
+
   const [routeTarget, setRouteTarget] = useState<EnvironmentPresentation | null>(null);
   const [savedBackendError, setSavedBackendError] = useState<string | null>(null);
   // Set by a read-only linked thread whose machine this client is about to pair with.
@@ -1633,6 +1656,19 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
           <LocalEnvironmentSetting />
         </SettingsSection>
       ) : null}
+      {gateways.length > 0 && (
+        <SettingsSection title={gt`Desktop gateways`}>
+          {gateways.map((base) => (
+            <div key={base} className="flex items-center justify-between gap-3 py-2">
+              <span className="break-all">{base}</span>
+              <Button
+                variant="outline"
+                onClick={() => void forgetGateway(base)}
+              >{gt`Forget`}</Button>
+            </div>
+          ))}
+        </SettingsSection>
+      )}
       <SettingsSection
         {...searchableSetting("remote-environments")}
         title={gt`Environments`}

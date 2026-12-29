@@ -15,13 +15,12 @@ import * as DesktopIpc from "../DesktopIpc.ts";
 import * as Channels from "../channels.ts";
 
 const settings = Schema.fromJsonString(
-  Schema.Union([
-    Schema.Struct({
-      host: Schema.String,
-      clients: Schema.Array(Schema.Struct({ ip: Schema.String, secret: Schema.String })),
-    }),
-    Schema.Struct({ host: Schema.String, phone: Schema.String, secret: Schema.String }),
-  ]),
+  Schema.Struct({
+    host: Schema.String,
+    cert: Schema.String,
+    key: Schema.String,
+    clients: Schema.Array(Schema.Struct({ ip: Schema.String, secret: Schema.String })),
+  }),
 );
 
 function pair(renderer: Electron.WebContents, id: string) {
@@ -49,7 +48,7 @@ export const installDesktopGateway = Effect.fn("desktop.gateway.install")(functi
   let ready = false;
   let bindError: string | null = null;
   const status = () => ({ configured: clients.size > 0, ready, bindError });
-  let sshOnly = false;
+  let reconcile: (() => void) | undefined;
   let routes: Forward[] = [];
   let owner: Electron.WebContents | undefined;
   if (path) {
@@ -59,31 +58,43 @@ export const installDesktopGateway = Effect.fn("desktop.gateway.install")(functi
       .pipe(Effect.flatMap(Schema.decodeUnknownEffect(settings)), Effect.option);
     if (Option.isSome(config)) {
       const value = config.value;
-      // A previously issued phone key only authorized SSH forwards.
-      sshOnly = "phone" in value;
-      const devices =
-        "clients" in value ? value.clients : [{ ip: value.phone, secret: value.secret }];
-      if (devices.every((d) => validGateway(value.host, d.ip, d.secret))) {
-        for (const device of devices) clients.set(device.ip, device.secret);
-      }
-      if (clients.size) {
-        const gateway = createDesktopGateway({
-          clients,
-          active: () => (owner && !owner.isDestroyed() ? routes : []),
-        });
-        const run = Effect.runSyncWith(yield* Effect.context<never>());
-        const stop = listenForGateway(gateway.server, value.host, (code) => {
-          ready = code === null;
-          if (code && code !== bindError)
-            run(Effect.logError("Could not start desktop gateway.", { code }));
-          bindError = code;
-        });
-        yield* Effect.addFinalizer(() =>
-          Effect.sync(() => {
-            stop();
-            gateway.close();
-          }),
-        );
+      const devices = value.clients;
+      const tls = yield* Effect.all({
+        cert: fs.readFileString(value.cert),
+        key: fs.readFileString(value.key),
+      }).pipe(Effect.option);
+      if (
+        Option.isSome(tls) &&
+        devices.length &&
+        devices.every((d) => validGateway(value.host, d.ip, d.secret))
+      ) {
+        const created = yield* Effect.try({
+          try: () =>
+            createDesktopGateway({
+              tls: tls.value,
+              clients,
+              active: () => (owner && !owner.isDestroyed() && !owner.isCrashed() ? routes : []),
+            }),
+          catch: () => "Invalid gateway certificate",
+        }).pipe(Effect.option);
+        if (Option.isSome(created)) {
+          const gateway = created.value;
+          for (const device of devices) clients.set(device.ip, device.secret);
+          reconcile = gateway.reconcile;
+          const run = Effect.runSyncWith(yield* Effect.context<never>());
+          const stop = listenForGateway(gateway.server, value.host, (code) => {
+            ready = code === null;
+            if (code && code !== bindError)
+              run(Effect.logError("Could not start desktop gateway.", { code }));
+            bindError = code;
+          });
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              stop();
+              gateway.close();
+            }),
+          );
+        }
       }
     }
     if (!clients.size) yield* Effect.logWarning("Invalid desktop gateway configuration.");
@@ -109,18 +120,26 @@ export const installDesktopGateway = Effect.fn("desktop.gateway.install")(functi
           if (!renderer) return status();
           if (owner !== renderer) {
             owner = renderer;
-            renderer.once("did-navigate", () => {
+            const clear = () => {
+              renderer.off("did-navigate", clear);
+              renderer.off("render-process-gone", clear);
+              renderer.off("destroyed", clear);
               if (owner === renderer) {
                 owner = undefined;
                 routes = [];
+                reconcile?.();
               }
-            });
+            };
+            renderer.once("did-navigate", clear);
+            renderer.once("render-process-gone", clear);
+            renderer.once("destroyed", clear);
           }
-          routes = input.flatMap(({ id, base, ssh }) => {
-            if ((sshOnly && !ssh) || !/^[\w-]{1,128}$/.test(id)) return [];
+          routes = input.flatMap(({ id, base }) => {
+            if (!/^[\w-]{1,128}$/.test(id)) return [];
             const origin = gatewayOrigin(base);
             return origin ? [{ id, origin, pair: () => pair(renderer, id) }] : [];
           });
+          reconcile?.();
           return status();
         }),
     }),

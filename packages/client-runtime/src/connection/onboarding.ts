@@ -93,6 +93,9 @@ export interface BearerConnectionUpdateInput {
 export class ConnectionOnboarding extends Context.Service<
   ConnectionOnboarding,
   {
+    readonly desktopGateways: (
+      forget: string | null,
+    ) => Effect.Effect<readonly string[], ConnectionAttemptError>;
     readonly registerPairing: (
       input: PairingConnectionInput,
     ) => Effect.Effect<
@@ -205,7 +208,7 @@ const preparePairingRegistration = Effect.fn(
   // before the one-time code is sent, so a device that cannot sign keeps the code for bearer.
   const signer = yield* Effect.serviceOption(ManagedRelay.ManagedRelayDpopSigner);
   const dpopProof =
-    !gateway && descriptor.capabilities.accessTokenRenewal === true && Option.isSome(signer)
+    descriptor.capabilities.accessTokenRenewal === true && Option.isSome(signer)
       ? yield* signer.value
           .createProof({
             method: "POST",
@@ -284,11 +287,11 @@ const syncGateway = Effect.fn("desktopGateway.sync")(function* (
           { expectedEnvironmentId: id },
           { base, code, id },
         );
-        yield* registry.register(registration, {
+        const accepted = yield* registry.register(registration, {
           gateway: { base, code, automatic },
           knownAddressOnly: true,
         });
-        return id;
+        return accepted ? id : undefined;
       }).pipe(
         Effect.catch((error) =>
           Effect.logWarning("Desktop gateway could not pair an environment.", {
@@ -313,21 +316,6 @@ const registerPairingConnection = Effect.fn(
   "clientRuntime.connection.onboarding.registerPairingConnection",
 )(function* (input: PairingConnectionInput) {
   const target = yield* resolvePairingTarget(input);
-  if (target.credential.startsWith("stop-") && gatewayCode.test(target.credential.slice(5))) {
-    const credentials = yield* ConnectionCredentialStore.ConnectionCredentialStore;
-    const base = new URL(target.httpBaseUrl).origin;
-    if (
-      input.expectedEnvironmentId !== undefined ||
-      !credentials.setGateway ||
-      !credentials.gateways ||
-      !(yield* credentials.gateways).some(
-        (item) => item.base === base && item.code === target.credential.slice(5),
-      )
-    )
-      return yield* gatewayError();
-    yield* credentials.setGateway(base, null);
-    return null;
-  }
   if (gatewayCode.test(target.credential)) {
     if (input.expectedEnvironmentId !== undefined) return yield* gatewayError();
     return yield* syncGateway(new URL(target.httpBaseUrl).origin, target.credential, false);
@@ -651,6 +639,11 @@ export const make = Effect.gen(function* () {
 
   // Provisioning retains the delegated onboarding operation spans.
   return ConnectionOnboarding.of({
+    desktopGateways: Effect.fnUntraced(function* (forget) {
+      if (!credentials.gateways || !credentials.setGateway) return [];
+      if (forget !== null) yield* credentials.setGateway(forget, null);
+      return (yield* credentials.gateways).map((item) => item.base);
+    }),
     registerPairing: Effect.fnUntraced(
       function* (input) {
         return yield* registerPairingConnection(input);

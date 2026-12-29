@@ -26,6 +26,7 @@ import {
   requireCloudSpeechKey,
   speechModelDownloadErrorDetail,
   startSpeechSynthesis,
+  getEnvironmentSpeechStreamUrl,
   transcribeEnvironmentPcm,
 } from "./environment.ts";
 
@@ -110,8 +111,8 @@ const SPEECH_PREPARED: PreparedConnection = {
   target: SPEECH_TARGET,
 };
 
-const start = (response: Response) =>
-  startSpeechSynthesis(SPEECH_PREPARED, "local", {
+const start = (response: Response, prepared = SPEECH_PREPARED) =>
+  startSpeechSynthesis(prepared, "local", {
     text: "Hello",
     model: "",
     voice: "",
@@ -120,6 +121,16 @@ const start = (response: Response) =>
   }).pipe(Effect.provide(RpcHttp.layerRemoteHttpClient(() => Promise.resolve(response))));
 
 describe("startSpeechSynthesis", () => {
+  it.effect("keeps the gateway path on the audio stream", () =>
+    Effect.gen(function* () {
+      const base = "https://bluefin.example.ts.net:47338/desktop/two/";
+      const result = yield* start(Response.json({ token: "abc" }), {
+        ...SPEECH_PREPARED,
+        httpBaseUrl: base,
+      });
+      expect(result.url).toBe(base + "api/voice/synthesis/audio?token=abc");
+    }),
+  );
   it.effect("returns the environment's stream URL and token for the started synthesis", () =>
     Effect.gen(function* () {
       expect(yield* start(Response.json({ token: "stream-token" }))).toEqual({
@@ -322,3 +333,18 @@ describe("speechModelDownloadErrorDetail", () => {
     }),
   );
 });
+it.effect("keeps the gateway route and ticket on the dictation socket", () =>
+  Effect.gen(function* () {
+    const url = yield* getEnvironmentSpeechStreamUrl({
+      ...SPEECH_PREPARED,
+      httpBaseUrl: "https://bluefin.example.ts.net:47338/desktop/two/",
+    }).pipe(
+      Effect.provide(
+        RpcHttp.layerRemoteHttpClient(async () =>
+          Response.json({ ticket: "voice", expiresAt: "2027-05-01T12:05:00.000Z" }),
+        ),
+      ),
+    );
+    expect(url).toBe("wss://bluefin.example.ts.net:47338/desktop/two/ws/voice?wsTicket=voice");
+  }),
+);

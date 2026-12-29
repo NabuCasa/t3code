@@ -6039,6 +6039,8 @@
   "3acb3ded546dd009": ["Version ", { "i": 1, "v": "v" }],
   "8b48abfdcbafa969": ["Managed by ", { "i": 1, "v": "v" }],
   "d3284a7eb4a66f1b": "Update this provider on the environment's machine.",
+  "d7fdc499a504bb9c": "Desktop gateways",
+  "fe2704928c9f0189": "Forget",
   "c44d11fba59128ae": ["Long-press the send button to use the other option for a single message. With a hardware keyboard, hold ", { "i": 1, "v": "v" }, " while sending."],
   "06cd6b2977eca575": "Applies to the composer when a hardware keyboard is connected.",
   "594e7e2af13a8e52": "Phones show the first four enabled sections; Android tablet rails show all enabled sections. Remaining sections appear at the top of Settings. Hidden sections appear only here. Settings always stays last. Saved on this device.",

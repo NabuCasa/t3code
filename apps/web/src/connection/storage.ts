@@ -868,10 +868,13 @@ export const layer = Layer.effectContext(
     });
     const registrationStore = Persistence.ConnectionRegistrationStore.of({
       register: Effect.fn("Persistence.ConnectionRegistrationStore.register")(
-        function (registration, routes, sshTunnelClaim) {
+        function (registration, routes, sshTunnelClaim, canSave) {
           return catalog
             .update(
-              (document) => registerConnectionInCatalog(document, registration, routes),
+              (document) =>
+                canSave && !canSave(document)
+                  ? document
+                  : registerConnectionInCatalog(document, registration, routes),
               sshTunnelClaim,
             )
             .pipe(Effect.mapError((cause) => persistenceError("register-connection", cause)));

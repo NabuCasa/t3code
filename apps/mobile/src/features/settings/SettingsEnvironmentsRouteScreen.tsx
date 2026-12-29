@@ -1,3 +1,8 @@
+import { useIsFocused } from "@react-navigation/native";
+import { desktopGateways } from "../../connection/onboarding";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { RegistryContext } from "@effect/atom-react";
+import { useContext, useEffect } from "react";
 import { useGT } from "gt-react-native";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { useNavigation } from "@react-navigation/native";
@@ -31,6 +36,25 @@ const SHOWCASE_ENABLED = process.env.EXPO_PUBLIC_SHOWCASE === "1";
 
 export function SettingsEnvironmentsRouteScreen() {
   const gt = useGT();
+  const registry = useContext(RegistryContext);
+  const [gateways, setGateways] = useState<readonly string[]>([]);
+  const visible = useIsFocused();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Read saved discovery addresses when returning from pairing.
+  useEffect(() => {
+    if (!visible) return;
+    let active = true;
+    void runAtomCommand(registry, desktopGateways, null).then((result) => {
+      if (active && result._tag === "Success") setGateways(result.value);
+    });
+    return () => {
+      active = false;
+    };
+  }, [registry, visible]);
+  const forgetGateway = async (base: string) => {
+    const result = await runAtomCommand(registry, desktopGateways, base);
+    if (result._tag === "Success") setGateways(result.value);
+  };
+
   const {
     connectedEnvironments,
     onReconnectEnvironment,
@@ -144,6 +168,21 @@ export function SettingsEnvironmentsRouteScreen() {
           ) : undefined
         }
       >
+        {gateways.length > 0 && (
+          <View className="gap-3 pb-5">
+            <Text>{gt`Desktop gateways`}</Text>
+            {gateways.map((base) => (
+              <View key={base} className="flex-row items-center gap-2">
+                <Text className="flex-1">{base}</Text>
+                <Text
+                  accessibilityRole="button"
+                  className="py-3 text-accent"
+                  onPress={() => void forgetGateway(base)}
+                >{gt`Forget`}</Text>
+              </View>
+            ))}
+          </View>
+        )}
         {pinnedEnvironments.length > 0 ? (
           <View collapsable={false} className="mb-5 gap-3">
             <View className="px-1">

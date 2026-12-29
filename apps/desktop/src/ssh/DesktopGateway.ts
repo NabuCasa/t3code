@@ -1,3 +1,4 @@
+import { SPEECH_STREAM_PATH } from "@t3tools/contracts/speech";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Preserve raw HTTP upgrade bytes and socket backpressure.
 import * as NodeHttp from "node:http";
@@ -43,6 +44,7 @@ function transport(origin: URL) {
 
 const socketPaths = new Set([
   "/ws",
+  SPEECH_STREAM_PATH,
   "/api/preview/tunnel",
   "/api/preview-stream/ws",
   "/api/device-hub/api/devices/ws",
@@ -97,6 +99,7 @@ export function listenForGateway(
 }
 
 export function createDesktopGateway(options: {
+  tls?: NodeHttps.ServerOptions;
   clients: ReadonlyMap<string, string>;
   active: () => readonly Forward[];
 }) {
@@ -108,7 +111,8 @@ export function createDesktopGateway(options: {
       options.clients.has(req.socket.remoteAddress ?? "") &&
       (origin === "t3code://app" ||
         origin === "t3code-dev://app" ||
-        (!req.headers["sec-fetch-site"] && (!origin || origin === "http://" + req.headers.host)))
+        (!req.headers["sec-fetch-site"] &&
+          (!origin || origin === (options.tls ? "https://" : "http://") + req.headers.host)))
     );
   }
   const authorized = (req: NodeHttp.IncomingMessage) => {
@@ -119,7 +123,15 @@ export function createDesktopGateway(options: {
     return value.length === expected.length && NodeCrypto.timingSafeEqual(value, expected);
   };
   const route = /^\/desktop\/([\w-]{1,128})(\/.*)$/;
-  const server = NodeHttp.createServer((req, res) => {
+  const forwards = new Map<NodeStream.Duplex, Forward>();
+  const track = (socket: NodeStream.Duplex, entry: Forward) => {
+    forwards.set(socket, entry);
+    socket.once("close", () => forwards.delete(socket));
+  };
+  const server: NodeHttp.Server = options.tls
+    ? NodeHttps.createServer(options.tls)
+    : NodeHttp.createServer();
+  server.on("request", (req, res) => {
     const fail = (code: number) => {
       if (!res.headersSent) res.writeHead(code);
       res.end();
@@ -131,7 +143,7 @@ export function createDesktopGateway(options: {
         "Access-Control-Allow-Origin",
         req.headers.origin === "t3code-dev://app" ? "t3code-dev://app" : "t3code://app",
       );
-      res.setHeader("Access-Control-Expose-Headers", "etag, content-range");
+      res.setHeader("Access-Control-Expose-Headers", "etag, content-range, x-t3-gateway-origin");
       res.setHeader("Access-Control-Allow-Credentials", "true");
       if (req.method === "OPTIONS") {
         res.setHeader(
@@ -140,7 +152,7 @@ export function createDesktopGateway(options: {
         );
         res.setHeader(
           "Access-Control-Allow-Headers",
-          "authorization, b3, traceparent, content-type, content-encoding, range, if-none-match, if-modified-since, x-t3-orchestration-protocol",
+          "authorization, dpop, b3, traceparent, content-type, content-encoding, range, if-none-match, if-modified-since, x-t3-orchestration-protocol",
         );
         res.writeHead(204).end();
         return;
@@ -166,6 +178,8 @@ export function createDesktopGateway(options: {
         return fail(404);
       const entry = find(match[1]!);
       if (!entry) return fail(503);
+      track(req.socket, entry);
+      res.once("finish", () => forwards.delete(req.socket));
       const upstream = transport(entry.origin).request(
         entry.origin,
         {
@@ -176,6 +190,9 @@ export function createDesktopGateway(options: {
         },
         (reply) => {
           delete reply.headers["set-cookie"];
+          delete reply.headers["x-t3-gateway-origin"];
+          if (match[2] === "/.well-known/t3/environment")
+            reply.headers["x-t3-gateway-origin"] = entry.origin.origin;
           if (!allowMediaRedirect(match[2]!, reply.statusCode, reply.headers.location))
             delete reply.headers.location;
           delete reply.headers["access-control-allow-origin"];
@@ -209,6 +226,7 @@ export function createDesktopGateway(options: {
     const entry = find(match[1]!);
     try {
       if (!entry || socket.destroyed) return socket.destroy();
+      track(socket, entry);
       const upstream = transport(entry.origin).request(entry.origin, {
         path: match[2]!,
         headers: forwardHeaders(req, true),
@@ -221,6 +239,10 @@ export function createDesktopGateway(options: {
         socket.destroy();
       });
       upstream.on("upgrade", (reply, peer, pending) => {
+        if (socket.destroyed) {
+          peer.destroy();
+          return;
+        }
         peer.on("error", () => socket.destroy());
         peer.on("close", () => socket.destroy());
         socket.on("close", () => peer.destroy());
@@ -242,6 +264,11 @@ export function createDesktopGateway(options: {
   });
   return {
     server,
+    reconcile: () => {
+      for (const [socket, entry] of forwards) {
+        if (find(entry.id)?.origin.href !== entry.origin.href) socket.destroy();
+      }
+    },
     close: () => {
       server.close();
       for (const socket of sockets) socket.destroy();
@@ -254,7 +281,7 @@ function forwardHeaders(req: NodeHttp.IncomingMessage, upgrade: boolean) {
   for (const [key, value] of Object.entries(req.headers)) {
     if (
       typeof value === "string" &&
-      /^(authorization|accept|content-type|content-encoding|content-length|range|if-none-match|if-modified-since|x-t3-orchestration-protocol|user-agent|sec-websocket-.*)$/i.test(
+      /^(authorization|dpop|accept|content-type|content-encoding|content-length|range|if-none-match|if-modified-since|x-t3-orchestration-protocol|user-agent|sec-websocket-.*)$/i.test(
         key,
       )
     )

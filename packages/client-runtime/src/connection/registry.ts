@@ -698,27 +698,8 @@ export const make = Effect.gen(function* () {
           yield* assertKnownAddress(incoming);
         }
         const previous = (yield* SubscriptionRef.get(entries)).get(environmentId);
-        if (options?.gateway) {
-          const { base, code, automatic } = options.gateway;
-          const current =
-            credentials.gateways &&
-            (yield* credentials.gateways.pipe(
-              Effect.mapError(
-                (error) =>
-                  new Persistence.ConnectionPersistenceError({
-                    operation: "register-connection",
-                    message: error.message,
-                  }),
-              ),
-            )).find((item) => item.base === base);
-          if (
-            !current ||
-            current.code !== code ||
-            current.removed.includes(environmentId) ||
-            (automatic && previous !== undefined)
-          )
-            return false;
-        }
+        const gateway = options?.gateway;
+        if (gateway?.automatic && previous !== undefined) return false;
         if (
           options?.adopt !== undefined &&
           (options.adopt !== (yield* Ref.get(relayGeneration)) ||
@@ -757,11 +738,25 @@ export const make = Effect.gen(function* () {
           }
           entry = entryWithLabel(next.entry, reported);
         }
+        let accepted = gateway === undefined;
         yield* registrations.register(
           registration,
           persistedRoutes(entry),
           options?.sshTunnelClaim,
+          gateway
+            ? (document) => {
+                accepted =
+                  document.desktopGateways?.some(
+                    (item) =>
+                      item.base === gateway.base &&
+                      item.code === gateway.code &&
+                      !item.removed.includes(environmentId),
+                  ) === true;
+                return accepted;
+              }
+            : undefined,
         );
+        if (!accepted) return false;
         yield* Ref.update(persistedEnvironmentIds, (current) =>
           new Set(current).add(environmentId),
         );

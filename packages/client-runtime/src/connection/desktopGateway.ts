@@ -8,15 +8,10 @@ export const gatewayCode = /^gateway-[a-f0-9]{64}$/;
 
 export function gatewayAddress(base: string) {
   const url = new URL(base);
-  const parts = url.hostname.split(".");
   return (
-    url.protocol === "http:" &&
+    url.protocol === "https:" &&
     url.port === "47338" &&
-    parts.length === 4 &&
-    parts[0] === "100" &&
-    Number(parts[1]) >= 64 &&
-    Number(parts[1]) <= 127 &&
-    parts.every((part) => /^\d{1,3}$/.test(part)) &&
+    /^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/.test(url.hostname) &&
     !url.username &&
     !url.password
   );
@@ -25,7 +20,7 @@ export function gatewayAddress(base: string) {
 export function gatewayTarget(base: string, id: EnvironmentId, credential: string) {
   const url = new URL("/desktop/" + id + "/", base);
   const httpBaseUrl = url.toString();
-  url.protocol = "ws:";
+  url.protocol = "wss:";
   url.pathname += "ws";
   return { httpBaseUrl, wsBaseUrl: url.toString(), credential };
 }

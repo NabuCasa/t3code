@@ -75,3 +75,9 @@ export function createAdvertisedEndpoint(input: CreateAdvertisedEndpointInput): 
     ...(input.description === undefined ? {} : { description: input.description }),
   };
 }
+
+export function desktopGatewayPrefix(url: URL) {
+  return /^\/desktop\/[\w-]{1,128}\/(?:(?:api|oauth|\.well-known)\/.*)?$/.test(url.pathname)
+    ? url.pathname.split("/").slice(0, 3).join("/")
+    : "";
+}

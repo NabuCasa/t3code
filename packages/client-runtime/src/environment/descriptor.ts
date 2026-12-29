@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 
-import { environmentEndpointUrl } from "./endpoint.ts";
+import { recordGatewayOrigin, environmentEndpointUrl } from "./endpoint.ts";
 import {
   executeEnvironmentHttpRequest,
   hedgeIdempotentRequest,
@@ -17,10 +17,12 @@ export const fetchRemoteEnvironmentDescriptor = Effect.fn(
   readonly hedge?: boolean;
 }) {
   const client = yield* makeEnvironmentHttpApiGroupClient(input.httpBaseUrl, "metadata");
-  const request = client.descriptor();
-  return yield* executeEnvironmentHttpRequest(
+  const request = client.descriptor({ responseMode: "decoded-and-response" });
+  const [descriptor, response] = yield* executeEnvironmentHttpRequest(
     environmentEndpointUrl(input.httpBaseUrl, "/.well-known/t3/environment"),
     input.timeoutMs ?? DEFAULT_REMOTE_REQUEST_TIMEOUT_MS,
     input.hedge === false ? request : hedgeIdempotentRequest(request),
   );
+  recordGatewayOrigin(input.httpBaseUrl, response.headers["x-t3-gateway-origin"]);
+  return descriptor;
 });

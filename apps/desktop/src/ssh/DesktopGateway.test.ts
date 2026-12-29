@@ -125,6 +125,7 @@ describe("Desktop gateway", () => {
       expect(await send("/desktop/one/other", "phone")).toBe("404 ");
       for (const path of [
         "/ws",
+        "/ws/voice",
         "/api/preview/tunnel",
         "/api/preview-stream/ws",
         "/api/device-hub/api/devices/ws",
@@ -151,7 +152,22 @@ describe("Desktop gateway", () => {
         });
         expect(upgraded).toBe(path + "?ticket=test");
       }
-      active.pop();
+      await new Promise<void>((resolve, reject) => {
+        const request = NodeHttp.request({
+          host: "127.0.0.1",
+          port,
+          path: "/desktop/two/ws",
+          headers: { upgrade: "websocket", connection: "Upgrade" },
+        });
+        request.on("error", reject);
+        request.on("upgrade", (_, socket) => {
+          socket.on("close", () => resolve());
+          socket.resume();
+          active.pop();
+          gateway.reconcile();
+        });
+        request.end();
+      });
       expect(await send("/desktop/two/api/auth/session", "phone", "GET")).toBe("503 ");
     } finally {
       gateway.close();

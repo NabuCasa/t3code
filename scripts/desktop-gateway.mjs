@@ -4,22 +4,31 @@ import * as NodeNet from "node:net";
 import { QrCode } from "../packages/shared/src/qrCode.ts";
 import { isSharedAddressSpaceHost } from "../packages/shared/src/hostClassification.ts";
 
-const [file, host, ...devices] = process.argv.slice(2);
+const [file, host, dns, cert, key, ...devices] = process.argv.slice(2);
 if (
   !file ||
   !host ||
+  !dns ||
+  !/^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/.test(dns) ||
+  !cert ||
+  !key ||
+  !cert.startsWith("/") ||
+  !key.startsWith("/") ||
   !devices.length ||
   new Set([host, ...devices]).size !== devices.length + 1 ||
   ![host, ...devices].every((ip) => NodeNet.isIPv4(ip) && isSharedAddressSpaceHost(ip))
 ) {
   throw new Error(
-    "Usage: desktop-gateway.mjs CONFIG_PATH HOST_TAILSCALE_IP CLIENT_TAILSCALE_IP [CLIENT_TAILSCALE_IP ...]",
+    "Usage: desktop-gateway.mjs CONFIG_PATH HOST_TAILSCALE_IP MAGIC_DNS_NAME CERT_PATH KEY_PATH CLIENT_TAILSCALE_IP [CLIENT_TAILSCALE_IP ...]",
   );
 }
 const clients = devices.map((ip) => ({ ip, secret: NodeCrypto.randomBytes(32).toString("hex") }));
-NodeFS.writeFileSync(file, JSON.stringify({ host, clients }), { mode: 0o600, flag: "wx" });
+NodeFS.writeFileSync(file, JSON.stringify({ host, cert, key, clients }), {
+  mode: 0o600,
+  flag: "wx",
+});
 for (const { ip, secret } of clients) {
-  const link = "http://" + host + ":47338/#token=gateway-" + secret;
+  const link = "https://" + dns + ":47338/#token=gateway-" + secret;
   process.stdout.write(
     "\nPrivate pairing link for " +
       ip +

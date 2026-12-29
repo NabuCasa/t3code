@@ -4,16 +4,20 @@ One pairing link adds the source desktop’s connected T3 environments to a seco
 
 ## Set up the source desktop
 
-Use Tailscale on all devices. Allow the clients to reach TCP port 47338 on the source desktop inside the tailnet. The gateway uses HTTP inside the encrypted tunnel. Keep the port private. The shared IPv4 address range alone cannot establish that a network is using Tailscale.
+Use Tailscale on all devices. Allow the clients to reach TCP port 47338 on the source desktop inside the tailnet. Enable MagicDNS and HTTPS certificates in the tailnet. The clients require a trusted HTTPS certificate for the source desktop’s full Tailscale DNS name. Keep the port private. The shared IPv4 address range alone cannot establish that a network is using Tailscale.
 
-From this checkout with Node 24, run the command below. Replace the example addresses with the Tailscale IPv4 addresses of the second desktop and the iPhone. Omit the last address for desktop only.
+From this checkout with Node 24, run the command below. Replace the example DNS name with the name of your source desktop and the example addresses with the Tailscale IPv4 addresses of the second desktop and the iPhone. Omit the last address for desktop only.
 
 ```sh
+umask 077
+dns=bluefin.example.ts.net
+tailscale cert --cert-file "$HOME/.t3-gateway.crt" --key-file "$HOME/.t3-gateway.key" "$dns"
 node --experimental-transform-types scripts/desktop-gateway.mjs \
-  "$HOME/.t3-desktop-gateway.json" "$(tailscale ip -4)" 100.64.1.2 100.64.1.3
+  "$HOME/.t3-desktop-gateway.json" "$(tailscale ip -4)" "$dns" \
+  "$HOME/.t3-gateway.crt" "$HOME/.t3-gateway.key" 100.64.1.2 100.64.1.3
 ```
 
-Keep the output private. Each device gets its own link and QR code. Each grants access to request new sessions, including command execution, on current and future hosts. Only include devices you trust with that access. The command creates a private file and refuses to overwrite it. An older single-phone configuration keeps its SSH-only scope. To switch to the expanded scope, generate a new file and pair each client with its own new link.
+Keep the output private. Each device gets its own link and QR code. Each grants access to request new sessions, including command execution, on current and future hosts. Only include devices you trust with that access. The command creates a private file and refuses to overwrite it. Renew the certificate before it expires and restart the desktop after replacing the certificate files. Older HTTP configurations and links are unsupported. Remove any old HTTP routes and generate a new configuration before pairing again.
 
 Fully quit the previous desktop instance before launching the fork. From a source checkout with dependencies installed and the [desktop prerequisites](../operations/00_development.md#linux-appimage-prerequisites), run the following in another terminal.
 
@@ -31,7 +35,7 @@ Wait for the environments to connect. Keep the source desktop open while using t
 3. Paste the complete link for the second desktop in the host field. Leave agent access unchecked and select **Add environment**.
 4. Check the environment list and open threads on two different hosts.
 
-The client checks for new hosts on startup, when connectivity returns and about once a minute. Discovery works even if all hosts are offline or already connected directly. Pair again with a replacement link to rotate the saved key. To stop discovery on that device, paste the current link into Add environment after replacing `gateway-` in its code with `stop-gateway-`. This forgets the gateway key and leaves existing sessions intact. Each host issues the client its own session. The source desktop retains its SSH keys and session credentials. An offline host, an environment reached through another gateway or a session without permission to issue a standard pairing code can be skipped. Previously saved hosts can remain visible offline.
+The client checks for new hosts on startup, when connectivity returns and about once a minute. Discovery works even if all hosts are offline or already connected directly. Pair again with a replacement link to rotate the saved key. To stop discovery on that device, open **Settings → Environments → Desktop gateways** and select **Forget** next to the gateway address. This forgets the key and leaves existing sessions intact. Each host issues the client its own session. The source desktop retains its SSH keys and session credentials. An offline host, an environment reached through another gateway or a session without permission to issue a standard pairing code can be skipped. Previously saved hosts can remain visible offline.
 
 ## Pair an iPhone
 
