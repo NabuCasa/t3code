@@ -1,3 +1,4 @@
+import { resolveAssetUrl } from "../state/assetUrlMinter.ts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -7,6 +8,13 @@ import { gatewayAddress, gatewayTarget, listGateway, pairGateway } from "./deskt
 
 describe("desktop gateway pairing", () => {
   const base = "http://100.64.1.2:47338/";
+  it("keeps signed API links on their route without rewriting absolute links", () => {
+    const route = base + "desktop/one/";
+    expect(resolveAssetUrl(route, "/api/assets/token/icon?signature=a%2Bb")).toBe(
+      route + "api/assets/token/icon?signature=a%2Bb",
+    );
+    expect(resolveAssetUrl(route, "https://cdn.example/icon")).toBe("https://cdn.example/icon");
+  });
   it("limits discovery to the dedicated private endpoint", () => {
     expect(gatewayAddress(base)).toBe(true);
     expect(gatewayAddress("http://example.com:47338")).toBe(false);

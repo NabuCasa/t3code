@@ -13,7 +13,7 @@ export function DesktopGateway() {
   useEffect(() => {
     void window.desktopBridge
       ?.gatewayRoutes?.(null)
-      .then(setEnabled)
+      .then((status) => setEnabled(status.configured))
       .catch(() => {});
   }, []);
   return enabled ? <GatewayRoutes /> : null;

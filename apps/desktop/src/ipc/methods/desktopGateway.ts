@@ -6,6 +6,7 @@ import * as Schema from "effect/Schema";
 import * as Electron from "electron";
 import {
   createDesktopGateway,
+  listenForGateway,
   gatewayOrigin,
   validGateway,
   type Forward,
@@ -45,6 +46,9 @@ export const installDesktopGateway = Effect.fn("desktop.gateway.install")(functi
     Effect.orElseSucceed(() => ""),
   );
   const clients = new Map<string, string>();
+  let ready = false;
+  let bindError: string | null = null;
+  const status = () => ({ configured: clients.size > 0, ready, bindError });
   let sshOnly = false;
   let routes: Forward[] = [];
   let owner: Electron.WebContents | undefined;
@@ -68,9 +72,18 @@ export const installDesktopGateway = Effect.fn("desktop.gateway.install")(functi
           active: () => (owner && !owner.isDestroyed() ? routes : []),
         });
         const run = Effect.runSyncWith(yield* Effect.context<never>());
-        gateway.server.on("error", () => run(Effect.logError("Could not start desktop gateway.")));
-        gateway.server.listen(47338, value.host);
-        yield* Effect.addFinalizer(() => Effect.sync(gateway.close));
+        const stop = listenForGateway(gateway.server, value.host, (code) => {
+          ready = code === null;
+          if (code && code !== bindError)
+            run(Effect.logError("Could not start desktop gateway.", { code }));
+          bindError = code;
+        });
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            stop();
+            gateway.close();
+          }),
+        );
       }
     }
     if (!clients.size) yield* Effect.logWarning("Invalid desktop gateway configuration.");
@@ -83,16 +96,20 @@ export const installDesktopGateway = Effect.fn("desktop.gateway.install")(functi
           Schema.Struct({ id: Schema.String, base: Schema.String, ssh: Schema.Boolean }),
         ),
       ),
-      result: Schema.Boolean,
+      result: Schema.Struct({
+        configured: Schema.Boolean,
+        ready: Schema.Boolean,
+        bindError: Schema.NullOr(Schema.String),
+      }),
       handler: (input, event) =>
         Effect.sync(() => {
-          if (!clients.size || !event) return false;
-          if (!input) return true;
+          if (!clients.size || !event) return status();
+          if (!input) return status();
           const renderer = Electron.webContents.fromId(event.sender.id);
-          if (!renderer) return false;
+          if (!renderer) return status();
           if (owner !== renderer) {
             owner = renderer;
-            renderer.once("did-start-loading", () => {
+            renderer.once("did-navigate", () => {
               if (owner === renderer) {
                 owner = undefined;
                 routes = [];
@@ -104,7 +121,7 @@ export const installDesktopGateway = Effect.fn("desktop.gateway.install")(functi
             const origin = gatewayOrigin(base);
             return origin ? [{ id, origin, pair: () => pair(renderer, id) }] : [];
           });
-          return true;
+          return status();
         }),
     }),
   );

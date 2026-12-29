@@ -323,7 +323,14 @@ export function AddEnvironmentDialog({
       return;
     }
 
-    if (linkAgents && desktopBridge && primaryId && !routeTarget && !container) {
+    if (
+      result.value !== null &&
+      linkAgents &&
+      desktopBridge &&
+      primaryId &&
+      !routeTarget &&
+      !container
+    ) {
       const prepared = await prepareLink({ environmentId: result.value, input: {} });
       if (session !== savedBackendSessionRef.current) return;
       const linked =

@@ -100,6 +100,7 @@ export class PlatformEnvironmentRemovalError extends Schema.TaggedError<Platform
 interface RegistrationOptions {
   readonly knownAddressOnly?: boolean;
   readonly sshTunnelClaim?: string;
+  readonly gateway?: { readonly base: string; readonly code: string; readonly automatic: boolean };
   readonly adopt?: number;
   readonly directPairing?: { readonly generation: number; readonly routeId: string };
 }
@@ -697,6 +698,27 @@ export const make = Effect.gen(function* () {
           yield* assertKnownAddress(incoming);
         }
         const previous = (yield* SubscriptionRef.get(entries)).get(environmentId);
+        if (options?.gateway) {
+          const { base, code, automatic } = options.gateway;
+          const current =
+            credentials.gateways &&
+            (yield* credentials.gateways.pipe(
+              Effect.mapError(
+                (error) =>
+                  new Persistence.ConnectionPersistenceError({
+                    operation: "register-connection",
+                    message: error.message,
+                  }),
+              ),
+            )).find((item) => item.base === base);
+          if (
+            !current ||
+            current.code !== code ||
+            current.removed.includes(environmentId) ||
+            (automatic && previous !== undefined)
+          )
+            return false;
+        }
         if (
           options?.adopt !== undefined &&
           (options.adopt !== (yield* Ref.get(relayGeneration)) ||

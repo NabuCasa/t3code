@@ -1206,7 +1206,7 @@ export interface DesktopBridge {
   setClientSettings: (settings: ClientSettings) => Promise<void>;
   gatewayRoutes?: (
     routes: ReadonlyArray<{ id: EnvironmentId; base: string; ssh: boolean }> | null,
-  ) => Promise<boolean>;
+  ) => Promise<{ configured: boolean; ready: boolean; bindError: string | null }>;
   onGatewayPair?: (handler: (id: EnvironmentId) => Promise<string | null>) => () => void;
   getConnectionCatalog: () => Promise<string | null>;
   setConnectionCatalog: (catalog: string, sshTunnelClaim?: string) => Promise<boolean>;

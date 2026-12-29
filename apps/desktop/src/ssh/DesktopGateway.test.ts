@@ -1,7 +1,14 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Test the actual HTTP and WebSocket wire protocol.
 import * as NodeHttp from "node:http";
-import { describe, expect, it } from "vite-plus/test";
-import { createDesktopGateway, validGateway, gatewayOrigin } from "./DesktopGateway.ts";
+import { describe, expect, it, vi } from "vite-plus/test";
+import {
+  gatewaySocketPath,
+  allowMediaRedirect,
+  listenForGateway,
+  createDesktopGateway,
+  validGateway,
+  gatewayOrigin,
+} from "./DesktopGateway.ts";
 
 async function listen(server: NodeHttp.Server) {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -12,6 +19,35 @@ async function listen(server: NodeHttp.Server) {
 
 describe("Desktop gateway", () => {
   const secret = "a".repeat(64);
+  it("retries a missing interface and cancels retries at shutdown", () => {
+    vi.useFakeTimers();
+    try {
+      const server = NodeHttp.createServer();
+      const listen = vi.spyOn(server, "listen").mockReturnValue(server);
+      const report = vi.fn();
+      const stop = listenForGateway(server, "100.64.1.1", report);
+      server.emit("error", Object.assign(new Error(), { code: "EADDRNOTAVAIL" }));
+      expect(report).toHaveBeenCalledWith("EADDRNOTAVAIL");
+      vi.advanceTimersByTime(5000);
+      expect(listen).toHaveBeenCalledTimes(2);
+      server.emit("listening");
+      expect(report).toHaveBeenLastCalledWith(null);
+      server.emit("error", Object.assign(new Error(), { code: "EADDRINUSE" }));
+      stop();
+      vi.advanceTimersByTime(5000);
+      expect(listen).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("limits redirects to provider media on signed assets", () => {
+    const url = "https://github.com/user-attachments/assets/1a1842fb-6383-492f-873c-57aa0033fa6c";
+    expect(allowMediaRedirect("/api/assets/token/icon", 302, url)).toBe(true);
+    expect(allowMediaRedirect("/api/assets/token/icon", 302, "https://example.org/")).toBe(false);
+    expect(allowMediaRedirect("/api/other", 302, url)).toBe(false);
+  });
+  it("rejects unknown socket paths", () =>
+    expect(gatewaySocketPath("/api/preview-stream/ws/other")).toBe(false));
   it("requires two distinct tailnet addresses and a strong key format", () => {
     expect(validGateway("100.64.0.1", "100.127.0.2", secret)).toBe(true);
     expect(validGateway("0.0.0.0", "100.127.0.2", secret)).toBe(false);
@@ -87,25 +123,34 @@ describe("Desktop gateway", () => {
       );
       expect(await send("/desktop/one/oauth/token", "phone")).toBe("200 /oauth/token Bearer phone");
       expect(await send("/desktop/one/other", "phone")).toBe("404 ");
-      const upgraded = await new Promise<string>((resolve, reject) => {
-        const req = NodeHttp.request({
-          host: "127.0.0.1",
-          port,
-          path: "/desktop/two/ws?ticket=test",
-          headers: { upgrade: "websocket", connection: "Upgrade" },
+      for (const path of [
+        "/ws",
+        "/api/preview/tunnel",
+        "/api/preview-stream/ws",
+        "/api/device-hub/api/devices/ws",
+        "/api/device-hub/vendor/serve-sim/helper/ws",
+        "/api/device-hub/vendor/serve-emu/ws",
+      ]) {
+        const upgraded = await new Promise<string>((resolve, reject) => {
+          const req = NodeHttp.request({
+            host: "127.0.0.1",
+            port,
+            path: "/desktop/two" + path + "?ticket=test",
+            headers: { upgrade: "websocket", connection: "Upgrade" },
+          });
+          req.on("error", reject);
+          req.on("upgrade", (_, socket, head) => {
+            const finish = (data: Buffer) => {
+              resolve(data.toString());
+              socket.destroy();
+            };
+            if (head.length) finish(head);
+            else socket.once("data", finish);
+          });
+          req.end();
         });
-        req.on("error", reject);
-        req.on("upgrade", (_, socket, head) => {
-          const finish = (data: Buffer) => {
-            resolve(data.toString());
-            socket.destroy();
-          };
-          if (head.length) finish(head);
-          else socket.once("data", finish);
-        });
-        req.end();
-      });
-      expect(upgraded).toBe("/ws?ticket=test");
+        expect(upgraded).toBe(path + "?ticket=test");
+      }
       active.pop();
       expect(await send("/desktop/two/api/auth/session", "phone", "GET")).toBe("503 ");
     } finally {

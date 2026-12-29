@@ -5,7 +5,6 @@ import {
   listGateway,
   pairGateway,
 } from "./desktopGateway.ts";
-import { desktopGatewayPrefix } from "../environment/endpoint.ts";
 import { msg } from "gt-i18n";
 import { detailFromError, translatableDetail } from "../errors/translatable.ts";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -97,7 +96,7 @@ export class ConnectionOnboarding extends Context.Service<
     readonly registerPairing: (
       input: PairingConnectionInput,
     ) => Effect.Effect<
-      EnvironmentId,
+      EnvironmentId | null,
       ConnectionAttemptError | Persistence.ConnectionPersistenceError
     >;
     readonly registerSsh: (
@@ -246,7 +245,6 @@ const preparePairingRegistration = Effect.fn(
     ...route,
     credential: new BearerConnectionCredential({
       token: access.access_token,
-      ...(gateway ? { desktopGatewayCode: gateway.code } : {}),
     }),
   });
 });
@@ -258,9 +256,13 @@ const syncGateway = Effect.fn("desktopGateway.sync")(function* (
 ) {
   const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
   const ids = yield* listGateway(base, code);
+  const credentials = yield* ConnectionCredentialStore.ConnectionCredentialStore;
+  if (!credentials.setGateway || !credentials.gateways) return yield* gatewayError();
+  if (!automatic) yield* credentials.setGateway(base, code);
+  const current = (yield* credentials.gateways).find((item) => item.base === base);
+  if (!current || current.code !== code) return null;
+  const removed = current.removed;
   const saved = yield* SubscriptionRef.get(registry.entries);
-  const generation = yield* registry.relayGeneration;
-  const removed = automatic ? yield* (yield* Persistence.ConnectionTargetStore).listRemoved : [];
   const results = yield* Effect.forEach(
     [...new Set(ids)],
     (id) =>
@@ -282,10 +284,10 @@ const syncGateway = Effect.fn("desktopGateway.sync")(function* (
           { expectedEnvironmentId: id },
           { base, code, id },
         );
-        yield* registry.register(
-          registration,
-          automatic ? { adopt: generation } : { knownAddressOnly: true },
-        );
+        yield* registry.register(registration, {
+          gateway: { base, code, automatic },
+          knownAddressOnly: true,
+        });
         return id;
       }).pipe(
         Effect.catch((error) =>
@@ -297,38 +299,38 @@ const syncGateway = Effect.fn("desktopGateway.sync")(function* (
       ),
     { concurrency: 4 },
   );
-  const first = results.find((id) => id !== undefined);
-  if (!first) return yield* gatewayError();
-  return first;
+  return results.find((id) => id !== undefined) ?? null;
 });
 
 export const refreshDesktopGateways = Effect.gen(function* () {
-  const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
   const credentials = yield* ConnectionCredentialStore.ConnectionCredentialStore;
-  const gateways = new Map<string, string>();
-  for (const entry of (yield* SubscriptionRef.get(registry.entries)).values()) {
-    if (!entry.enabled) continue;
-    for (const route of connectionRoutes(entry)) {
-      const profile = Option.getOrNull(route.profile);
-      if (profile?._tag !== "BearerConnectionProfile" || !profile.httpBaseUrl.includes("/desktop/"))
-        continue;
-      const url = new URL(profile.httpBaseUrl);
-      if (!desktopGatewayPrefix(url) || gateways.has(url.origin)) continue;
-      const credential = Option.getOrNull(yield* credentials.get(profile.connectionId));
-      if (credential?._tag === "BearerConnectionCredential" && credential.desktopGatewayCode)
-        gateways.set(url.origin, credential.desktopGatewayCode);
-    }
-  }
-  for (const [base, code] of gateways) yield* syncGateway(base, code, true).pipe(Effect.ignore);
+  if (!credentials.gateways) return;
+  for (const { base, code } of yield* credentials.gateways)
+    yield* syncGateway(base, code, true).pipe(Effect.ignore);
 }).pipe(Effect.ignore);
 
 const registerPairingConnection = Effect.fn(
   "clientRuntime.connection.onboarding.registerPairingConnection",
 )(function* (input: PairingConnectionInput) {
   const target = yield* resolvePairingTarget(input);
+  if (target.credential.startsWith("stop-") && gatewayCode.test(target.credential.slice(5))) {
+    const credentials = yield* ConnectionCredentialStore.ConnectionCredentialStore;
+    const base = new URL(target.httpBaseUrl).origin;
+    if (
+      input.expectedEnvironmentId !== undefined ||
+      !credentials.setGateway ||
+      !credentials.gateways ||
+      !(yield* credentials.gateways).some(
+        (item) => item.base === base && item.code === target.credential.slice(5),
+      )
+    )
+      return yield* gatewayError();
+    yield* credentials.setGateway(base, null);
+    return null;
+  }
   if (gatewayCode.test(target.credential)) {
     if (input.expectedEnvironmentId !== undefined) return yield* gatewayError();
-    return yield* syncGateway(target.httpBaseUrl, target.credential, false);
+    return yield* syncGateway(new URL(target.httpBaseUrl).origin, target.credential, false);
   }
   const registration = yield* preparePairingRegistration(input);
   const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
@@ -646,7 +648,6 @@ export const make = Effect.gen(function* () {
   const httpClient = yield* HttpClient.HttpClient;
   const ssh = yield* ClientCapabilities.SshEnvironmentGateway;
   const credentials = yield* ConnectionCredentialStore.ConnectionCredentialStore;
-  const persistence = yield* Persistence.ConnectionTargetStore;
 
   // Provisioning retains the delegated onboarding operation spans.
   return ConnectionOnboarding.of({
@@ -654,7 +655,7 @@ export const make = Effect.gen(function* () {
       function* (input) {
         return yield* registerPairingConnection(input);
       },
-      Effect.provideService(Persistence.ConnectionTargetStore, persistence),
+      Effect.provideService(ConnectionCredentialStore.ConnectionCredentialStore, credentials),
       Effect.provideService(EnvironmentRegistry.EnvironmentRegistry, registry),
       Effect.provideService(ClientCapabilities.ClientPresentation, presentation),
       Effect.provideService(HttpClient.HttpClient, httpClient),

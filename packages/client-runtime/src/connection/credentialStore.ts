@@ -1,3 +1,4 @@
+import type { ConnectionCatalogDocument } from "../platform/storageDocument.ts";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 import type * as Option from "effect/Option";
@@ -8,6 +9,14 @@ import type { ConnectionAttemptError } from "./model.ts";
 export class ConnectionCredentialStore extends Context.Service<
   ConnectionCredentialStore,
   {
+    readonly gateways?: Effect.Effect<
+      NonNullable<ConnectionCatalogDocument["desktopGateways"]>,
+      ConnectionAttemptError
+    >;
+    readonly setGateway?: (
+      base: string,
+      code: string | null,
+    ) => Effect.Effect<void, ConnectionAttemptError>;
     readonly get: (
       connectionId: string,
     ) => Effect.Effect<Option.Option<ConnectionCredential>, ConnectionAttemptError>;

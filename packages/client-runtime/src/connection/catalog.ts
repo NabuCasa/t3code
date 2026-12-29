@@ -68,7 +68,6 @@ export class BearerConnectionCredential extends Schema.TaggedClass<BearerConnect
   "BearerConnectionCredential",
   {
     token: Schema.String,
-    desktopGatewayCode: Schema.optionalKey(Schema.String),
   },
 ) {}
 

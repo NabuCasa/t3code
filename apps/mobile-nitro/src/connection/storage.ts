@@ -14,6 +14,7 @@ import {
   putRemoteDpopTokenInCatalog,
   registerConnectionInCatalog,
   removeCatalogValue,
+  setDesktopGateway,
   forgetRemovedConnectionsInCatalog,
   removeConnectionFromCatalog,
   replaceCatalogValue,
@@ -242,6 +243,9 @@ export const layer = Layer.effectContext(
         })),
     });
     const credentialStore = CredentialStore.make({
+      gateways: catalog.read.pipe(Effect.map((document) => document.desktopGateways ?? [])),
+      setGateway: (base, code) =>
+        catalog.update((document) => setDesktopGateway(document, base, code)),
       get: (connectionId) =>
         catalog.read.pipe(
           Effect.map((document) =>

@@ -1,3 +1,4 @@
+import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Preserve raw HTTP upgrade bytes and socket backpressure.
 import * as NodeHttp from "node:http";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Relay TLS upgrades without terminating the upstream protocol.
@@ -38,6 +39,61 @@ export function gatewayOrigin(base: string) {
 
 function transport(origin: URL) {
   return origin.protocol === "https:" ? NodeHttps : NodeHttp;
+}
+
+const socketPaths = new Set([
+  "/ws",
+  "/api/preview/tunnel",
+  "/api/preview-stream/ws",
+  "/api/device-hub/api/devices/ws",
+  "/api/device-hub/vendor/serve-sim/helper/ws",
+  "/api/device-hub/vendor/serve-emu/ws",
+]);
+
+export function gatewaySocketPath(path: string) {
+  return socketPaths.has(path.split("?", 1)[0]!);
+}
+
+export function allowMediaRedirect(
+  path: string,
+  status: number | undefined,
+  location: string | undefined,
+) {
+  if (status !== 302 || !location || !/^\/api\/assets\/[^/?]+\/[^/?]+(?:\?|$)/.test(path))
+    return false;
+  const url = URL.parse(location);
+  return (
+    url?.protocol === "https:" &&
+    !url.username &&
+    !url.password &&
+    sourceControlClients.mediaUrl(location)?.fetchUrl === location
+  );
+}
+
+export function listenForGateway(
+  server: NodeHttp.Server,
+  host: string,
+  report: (code: string | null) => void,
+) {
+  let stopped = false;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  const bind = () => {
+    if (!stopped) server.listen(47338, host);
+  };
+  server.on("listening", () => report(null));
+  server.on("error", (error: NodeJS.ErrnoException) => {
+    if (stopped) return;
+    report(error.code ?? "UNKNOWN");
+    if (error.code === "EADDRNOTAVAIL" || error.code === "EADDRINUSE") {
+      // oxlint-disable-next-line effecttsgo/global-timers -- Retry this Node listener only until its owning scope closes.
+      retry = setTimeout(bind, 5000);
+    }
+  });
+  bind();
+  return () => {
+    stopped = true;
+    clearTimeout(retry);
+  };
 }
 
 export function createDesktopGateway(options: {
@@ -120,7 +176,8 @@ export function createDesktopGateway(options: {
         },
         (reply) => {
           delete reply.headers["set-cookie"];
-          delete reply.headers.location;
+          if (!allowMediaRedirect(match[2]!, reply.statusCode, reply.headers.location))
+            delete reply.headers.location;
           delete reply.headers["access-control-allow-origin"];
           delete reply.headers["access-control-allow-credentials"];
           res.writeHead(reply.statusCode ?? 502, reply.headers);
@@ -142,7 +199,7 @@ export function createDesktopGateway(options: {
     if (
       !allowed(req) ||
       !match ||
-      !/^\/ws(?:\?|$)/.test(match[2]!) ||
+      !gatewaySocketPath(match[2]!) ||
       req.headers.upgrade?.toLowerCase() !== "websocket"
     ) {
       socket.destroy();
