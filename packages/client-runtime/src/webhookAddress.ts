@@ -1,3 +1,4 @@
+import { environmentEndpointUrl } from "./environment/endpoint.ts";
 import type { ScheduledTaskWebhookEndpoint } from "@t3tools/contracts/scheduledTask";
 import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
 import { mSource, msg } from "gt-i18n";
@@ -24,7 +25,7 @@ export function webhookAddress(
       note: resolve(msg("Link this environment to T3 Connect for a public URL.")),
     };
   }
-  const url = new URL(endpoint.path, httpBaseUrl);
+  const url = new URL(environmentEndpointUrl(httpBaseUrl, endpoint.path));
   return {
     address: url.href,
     copyable: true,

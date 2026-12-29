@@ -36,6 +36,15 @@ export const ConnectionCatalogDocument = Schema.Struct({
   disabledEnvironmentIds: Schema.Array(EnvironmentId).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed([])),
   ),
+  desktopGateways: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        base: Schema.String,
+        code: Schema.String,
+        removed: Schema.Array(EnvironmentId),
+      }),
+    ),
+  ),
   // Environments removed on this device. T3 Connect does not add these back by itself.
   removedEnvironmentIds: Schema.optionalKey(Schema.Array(EnvironmentId)),
   pinnedEnvironmentIds: Schema.Array(EnvironmentId).pipe(
@@ -190,6 +199,12 @@ export function removeConnectionFromCatalog(
   const next = setRoutesInCatalog(document, environmentId, []);
   return {
     ...next,
+    ...(next.desktopGateways && {
+      desktopGateways: next.desktopGateways.map((gateway) => ({
+        ...gateway,
+        removed: [...new Set([...gateway.removed, environmentId])],
+      })),
+    }),
     removedEnvironmentIds: [
       ...(next.removedEnvironmentIds ?? []).filter((id) => id !== environmentId),
       environmentId,
@@ -318,5 +333,19 @@ export function putRemoteDpopTokenInCatalog(
       (value) => value.environmentId,
       token,
     ),
+  };
+}
+
+export function setDesktopGateway(
+  document: ConnectionCatalogDocument,
+  base: string,
+  code: string | null,
+): ConnectionCatalogDocument {
+  const saved = document.desktopGateways ?? [];
+  const others = saved.filter((item) => item.base !== base);
+  const removed = saved.find((item) => item.base === base)?.removed ?? [];
+  return {
+    ...document,
+    desktopGateways: code === null ? others : [...others, { base, code, removed }],
   };
 }

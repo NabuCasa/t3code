@@ -4,6 +4,15 @@ import { describe, expect, it } from "vite-plus/test";
 import { buildPairingUrl, extractPairingUrlFromQrPayload, parsePairingUrl } from "./pairing";
 
 describe("buildPairingUrl", () => {
+  it("preserves a desktop gateway QR code through the iPhone pairing form", () => {
+    const token = "gateway-" + "f".repeat(64);
+    const url = "http://100.64.2.1:47338/#token=" + token;
+    const { host, code } = parsePairingUrl(extractPairingUrlFromQrPayload(url));
+    const target = resolveRemotePairingTarget({ pairingUrl: buildPairingUrl(host, code) });
+    expect(target.httpBaseUrl).toBe("http://100.64.2.1:47338/");
+    expect(target.credential).toBe(token);
+  });
+
   it("uses HTTP for a schemeless IP address", () => {
     expect(buildPairingUrl("192.168.1.100:3773", "pairing-token")).toBe(
       "http://192.168.1.100:3773/#token=pairing-token",

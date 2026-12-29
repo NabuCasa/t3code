@@ -1,3 +1,12 @@
+import {
+  gatewayCode,
+  gatewayAddress,
+  makeGatewayImports,
+  gatewayTarget,
+  gatewayError,
+  listGateway,
+  pairGateway,
+} from "./desktopGateway.ts";
 import { msg } from "gt-i18n";
 import { detailFromError, translatableDetail } from "../errors/translatable.ts";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -86,10 +95,14 @@ export interface BearerConnectionUpdateInput {
 export class ConnectionOnboarding extends Context.Service<
   ConnectionOnboarding,
   {
+    readonly refreshDesktopGateways: Effect.Effect<void>;
+    readonly desktopGateways: (
+      forget: string | null,
+    ) => Effect.Effect<readonly string[], ConnectionAttemptError>;
     readonly registerPairing: (
       input: PairingConnectionInput,
     ) => Effect.Effect<
-      EnvironmentId,
+      EnvironmentId | null,
       ConnectionAttemptError | Persistence.ConnectionPersistenceError
     >;
     readonly registerSsh: (
@@ -147,8 +160,17 @@ function differentMachineError(label: string) {
 
 const preparePairingRegistration = Effect.fn(
   "clientRuntime.connection.onboarding.preparePairingRegistration",
-)(function* (input: PairingConnectionInput) {
-  const target = yield* resolvePairingTarget(input);
+)(function* (
+  input: PairingConnectionInput,
+  gateway?: { base: string; code: string; id: EnvironmentId },
+) {
+  const target = gateway
+    ? gatewayTarget(
+        gateway.base,
+        gateway.id,
+        yield* pairGateway(gateway.base, gateway.code, gateway.id),
+      )
+    : yield* resolvePairingTarget(input);
   const presentation = yield* ClientCapabilities.ClientPresentation;
   const descriptor = yield* fetchRemoteEnvironmentDescriptor({
     httpBaseUrl: target.httpBaseUrl,
@@ -233,9 +255,108 @@ const preparePairingRegistration = Effect.fn(
   });
 });
 
+type GatewayImports = Effect.Success<typeof makeGatewayImports>;
+const syncGateway = Effect.fn("desktopGateway.sync")(function* (
+  base: string,
+  code: string,
+  automatic: boolean,
+  importHost: GatewayImports,
+) {
+  const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+  const ids = yield* listGateway(base, code);
+  const credentials = yield* ConnectionCredentialStore.ConnectionCredentialStore;
+  if (!credentials.setGateway || !credentials.gateways) return yield* gatewayError();
+  if (!automatic) yield* credentials.setGateway(base, code);
+  const gateways = credentials.gateways;
+  const results = yield* Effect.forEach(
+    [...new Set(ids)],
+    (id) =>
+      importHost(
+        id,
+        SubscriptionRef.get(registry.entries).pipe(Effect.map((entries) => entries.has(id))),
+        Effect.gen(function* () {
+          const current = (yield* gateways).find((item) => item.base === base);
+          if (!current || current.code !== code || current.removed.includes(id)) return undefined;
+          const registration = yield* preparePairingRegistration(
+            { expectedEnvironmentId: id },
+            { base, code, id },
+          );
+          const accepted = yield* registry.register(registration, {
+            gateway: { base, code },
+            knownAddressOnly: true,
+          });
+          return accepted ? id : undefined;
+        }),
+      ).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Desktop gateway could not pair an environment.", {
+            environmentId: id,
+            reason: error._tag,
+          }).pipe(Effect.as(undefined)),
+        ),
+      ),
+    { concurrency: 4 },
+  );
+  return results.find((id) => id !== undefined) ?? null;
+});
+
+const refreshDesktopGateways = Effect.fn("desktopGateway.refresh")(function* (
+  importHost: GatewayImports,
+) {
+  const credentials = yield* ConnectionCredentialStore.ConnectionCredentialStore;
+  if (!credentials.gateways) return;
+  for (const { base, code } of yield* credentials.gateways)
+    yield* syncGateway(base, code, true, importHost).pipe(Effect.ignore);
+});
+
 const registerPairingConnection = Effect.fn(
   "clientRuntime.connection.onboarding.registerPairingConnection",
-)(function* (input: PairingConnectionInput) {
+)(function* (input: PairingConnectionInput, importHost: GatewayImports) {
+  const target = yield* resolvePairingTarget(input);
+  if (gatewayCode.test(target.credential)) {
+    // Only a pairing action targeting this specific saved route may repair its session.
+    if (input.expectedEnvironmentId !== undefined) {
+      const id = input.expectedEnvironmentId;
+      const base = new URL(target.httpBaseUrl).origin;
+      const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+      const saved = (yield* SubscriptionRef.get(registry.entries)).get(id);
+      const credentials = yield* ConnectionCredentialStore.ConnectionCredentialStore;
+      if (
+        !saved ||
+        !credentials.gateways ||
+        !(yield* credentials.gateways).some(
+          (item) => item.base === base && item.code === target.credential,
+        ) ||
+        !connectionRoutes(saved).some((route) => {
+          const profile = Option.getOrNull(route.profile);
+          return (
+            profile?._tag === "BearerConnectionProfile" &&
+            profile.httpBaseUrl === base + "/desktop/" + id + "/"
+          );
+        })
+      )
+        return yield* gatewayError();
+      const registration = yield* preparePairingRegistration(input, {
+        base,
+        code: target.credential,
+        id,
+      });
+      if (
+        !(yield* registry.register(registration, {
+          knownAddressOnly: true,
+          gateway: { base, code: target.credential, repair: true },
+        }))
+      )
+        return yield* gatewayError();
+      return id;
+    }
+    return yield* syncGateway(
+      new URL(target.httpBaseUrl).origin,
+      target.credential,
+      false,
+      importHost,
+    );
+  }
   const registration = yield* preparePairingRegistration(input);
   const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
   const knownAddressOnly = input.expectedEnvironmentId === undefined;
@@ -445,6 +566,23 @@ export const prepareBearerConnectionUpdate = Effect.fn(
     });
   }
 
+  // Gateway credentials belong to one host behind the origin. Never normalize its path away.
+  const savedProfile = entry.profile.value;
+  if (
+    gatewayAddress(savedProfile.httpBaseUrl) &&
+    new URL(savedProfile.httpBaseUrl).pathname.startsWith("/desktop/")
+  ) {
+    if (
+      options.input.httpBaseUrl.trim().replace(/\/$/, "") !==
+      savedProfile.httpBaseUrl.replace(/\/$/, "")
+    )
+      return yield* gatewayError();
+    return new BearerConnectionRegistration({
+      target: entry.target,
+      profile: savedProfile,
+      credential: credential.value,
+    });
+  }
   // The server names itself, so a new address keeps the saved name.
   const label = entry.target.label;
   const httpBaseUrl = yield* Effect.try({
@@ -553,12 +691,26 @@ export const make = Effect.gen(function* () {
   const ssh = yield* ClientCapabilities.SshEnvironmentGateway;
   const credentials = yield* ConnectionCredentialStore.ConnectionCredentialStore;
 
+  const importHost = yield* makeGatewayImports;
   // Provisioning retains the delegated onboarding operation spans.
   return ConnectionOnboarding.of({
+    refreshDesktopGateways: refreshDesktopGateways(importHost).pipe(
+      Effect.ignore,
+      Effect.provideService(ConnectionCredentialStore.ConnectionCredentialStore, credentials),
+      Effect.provideService(EnvironmentRegistry.EnvironmentRegistry, registry),
+      Effect.provideService(ClientCapabilities.ClientPresentation, presentation),
+      Effect.provideService(HttpClient.HttpClient, httpClient),
+    ),
+    desktopGateways: Effect.fnUntraced(function* (forget) {
+      if (!credentials.gateways || !credentials.setGateway) return [];
+      if (forget !== null) yield* credentials.setGateway(forget, null);
+      return (yield* credentials.gateways).map((item) => item.base);
+    }),
     registerPairing: Effect.fnUntraced(
       function* (input) {
-        return yield* registerPairingConnection(input);
+        return yield* registerPairingConnection(input, importHost);
       },
+      Effect.provideService(ConnectionCredentialStore.ConnectionCredentialStore, credentials),
       Effect.provideService(EnvironmentRegistry.EnvironmentRegistry, registry),
       Effect.provideService(ClientCapabilities.ClientPresentation, presentation),
       Effect.provideService(HttpClient.HttpClient, httpClient),

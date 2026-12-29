@@ -1,3 +1,4 @@
+import { desktopGatewayPrefix } from "@t3tools/shared/advertisedEndpoint";
 import type { DeviceHubAccess } from "@t3tools/client-runtime/device/hub-access";
 import { isMarked } from "@t3tools/client-runtime/errors";
 import type { DevicePlatform } from "@t3tools/contracts/device";
@@ -29,6 +30,8 @@ export function deviceStreamBaseUrl(
   devicePlatform: DevicePlatform,
   httpBase: string,
 ) {
+  const hub = new URL(httpBase);
+  if (hub.protocol === "https:" && desktopGatewayPrefix(hub)) return hub.origin + "/";
   if (viewerPlatform !== "android") return "file:///";
   // Android targets stream through WebCodecs, which needs a secure context. iOS targets
   // stream an MJPEG image from the environment, which a synthetic https document blocks as

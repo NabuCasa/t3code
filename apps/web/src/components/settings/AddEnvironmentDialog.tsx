@@ -323,7 +323,14 @@ export function AddEnvironmentDialog({
       return;
     }
 
-    if (linkAgents && desktopBridge && primaryId && !routeTarget && !container) {
+    if (
+      result.value !== null &&
+      linkAgents &&
+      desktopBridge &&
+      primaryId &&
+      !routeTarget &&
+      !container
+    ) {
       const prepared = await prepareLink({ environmentId: result.value, input: {} });
       if (session !== savedBackendSessionRef.current) return;
       const linked =
@@ -365,18 +372,24 @@ export function AddEnvironmentDialog({
     }
     handleOpenChange(false);
     toastManager.add(
-      routeTarget
+      result.value === null
         ? {
             type: "success",
-            title: gt`Route added`,
-            description: gt`${{ environment: routeTarget.label }} now has another way to connect.`,
+            title: gt`Desktop gateway saved`,
+            description: gt`New environments will appear when available.`,
           }
-        : {
-            type: "success",
-            title: gt`Backend added`,
-            description:
-              portSummary || gt`The environment is saved and will reconnect on app startup.`,
-          },
+        : routeTarget
+          ? {
+              type: "success",
+              title: gt`Route added`,
+              description: gt`${{ environment: routeTarget.label }} now has another way to connect.`,
+            }
+          : {
+              type: "success",
+              title: gt`Backend added`,
+              description:
+                portSummary || gt`The environment is saved and will reconnect on app startup.`,
+            },
     );
     setIsAddingSavedBackend(false);
   };

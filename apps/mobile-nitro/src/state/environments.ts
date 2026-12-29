@@ -53,7 +53,7 @@ export const connectExpectedPairingUrl = createRuntimeCommand(connectionAtomRunt
   concurrency: {
     mode: "singleFlight",
     key: (input: { readonly pairingUrl: string; readonly expectedEnvironmentId: EnvironmentId }) =>
-      input.pairingUrl,
+      JSON.stringify([input.expectedEnvironmentId, input.pairingUrl]),
   },
   execute: (input: {
     readonly pairingUrl: string;
@@ -81,5 +81,14 @@ export const pairRouteDirectly = createRuntimeCommand(connectionAtomRuntime, {
   execute: (input: ConnectionOnboarding.DirectPairingInput) =>
     ConnectionOnboarding.ConnectionOnboarding.pipe(
       Effect.flatMap((onboarding) => onboarding.pairDirectly(input)),
+    ),
+});
+
+export const desktopGateways = createRuntimeCommand(connectionAtomRuntime, {
+  label: "nitro:connection:desktop-gateways",
+  concurrency: { mode: "singleFlight", key: (forget: string | null) => forget ?? "list" },
+  execute: (forget: string | null) =>
+    ConnectionOnboarding.ConnectionOnboarding.pipe(
+      Effect.flatMap((service) => service.desktopGateways(forget)),
     ),
 });

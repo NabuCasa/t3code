@@ -1,3 +1,4 @@
+import type { ConnectionCatalogDocument } from "./storageDocument.ts";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { VcsListRefsResult } from "@t3tools/contracts/git";
 import type {
@@ -77,6 +78,7 @@ export class ConnectionRegistrationStore extends Context.Service<
       registration: ConnectionRegistration,
       routes: ReadonlyArray<PersistedConnectionTarget>,
       sshTunnelClaim?: string,
+      canSave?: (document: ConnectionCatalogDocument) => boolean,
     ) => Effect.Effect<void, ConnectionPersistenceError>;
     /**
      * `routes` must not be empty.

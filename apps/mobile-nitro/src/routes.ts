@@ -333,7 +333,13 @@ export type SettingsRoutes = {
   AccessClient: { readonly clientKey: string; readonly everywhere?: boolean };
   PairingLink: { readonly environmentId: EnvironmentId };
   /** `pairingUrl` (from a pairing link) fills in the address and code. */
-  AddEnvironment: { readonly pairingUrl?: string; readonly mode?: "direct" } | undefined;
+  AddEnvironment:
+    | {
+        readonly expectedEnvironmentId?: EnvironmentId;
+        readonly pairingUrl?: string;
+        readonly mode?: "direct";
+      }
+    | undefined;
   Notifications: undefined;
   General: undefined;
   Language: undefined;

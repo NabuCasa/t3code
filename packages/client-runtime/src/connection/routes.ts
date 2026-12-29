@@ -1,3 +1,4 @@
+import { desktopGatewayPrefix } from "../environment/endpoint.ts";
 import {
   isLocalLoopbackHost,
   isPrivateNetworkHost,
@@ -341,6 +342,12 @@ export function mergeLearnedRoutes(input: {
     return null;
   }
   const activeProfile = Option.getOrNull(input.activeRoute.profile);
+  // A host reached through desktop may advertise addresses on a completely different LAN.
+  if (
+    activeProfile?._tag === "BearerConnectionProfile" &&
+    desktopGatewayPrefix(new URL(activeProfile.httpBaseUrl))
+  )
+    return null;
   const authorization =
     active._tag === "RelayConnectionTarget" ||
     (activeProfile?._tag === "BearerConnectionProfile" &&

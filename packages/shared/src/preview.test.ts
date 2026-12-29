@@ -241,3 +241,14 @@ describe("normalizePreviewUrl", () => {
     expect(normalizePreviewUrl("devbox:8080")).toBe("https://devbox:8080/");
   });
 });
+
+it("routes loopback PDF assets through the gateway", () => {
+  expect(
+    previewPdfAssetUrl(
+      "http://localhost/api/assets/token/doc.pdf?sig=abc#page=3",
+      "https://bluefin.example.ts.net:47338/desktop/two/",
+    ),
+  ).toBe(
+    "https://bluefin.example.ts.net:47338/desktop/two/api/assets/token/doc.pdf?sig=abc#page=3",
+  );
+});

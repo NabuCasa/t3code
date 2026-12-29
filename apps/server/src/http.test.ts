@@ -57,6 +57,20 @@ import { assetResponseHeaders, assetFileResponse, downloadContentDisposition } f
 import * as ServerHttp from "./http.ts";
 
 describe("MCP app asset responses", () => {
+  it("requires explicit iframe navigation metadata before embedding the proof", () => {
+    const frame = { "sec-fetch-mode": "navigate", "sec-fetch-dest": "iframe" };
+    expect(ServerHttp.isMcpFrameNavigation(frame)).toBe(true);
+    for (const headers of [
+      {},
+      { "sec-fetch-mode": "navigate" },
+      { "sec-fetch-dest": "iframe" },
+      { ...frame, origin: "t3code://app" },
+      { ...frame, "sec-fetch-mode": "cors" },
+      { ...frame, "sec-fetch-dest": "document" },
+    ]) {
+      expect(ServerHttp.isMcpFrameNavigation(headers)).toBe(false);
+    }
+  });
   it.effect(
     "transforms existing snapshots only with explicit render intent and fresh metadata",
     () =>

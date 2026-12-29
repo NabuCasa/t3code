@@ -61,3 +61,13 @@ export const pairRouteDirectly = createRuntimeCommand(connectionAtomRuntime, {
       Effect.flatMap((onboarding) => onboarding.pairDirectly(input)),
     ),
 });
+
+export const desktopGateways = createRuntimeCommand(connectionAtomRuntime, {
+  label: "connection:desktop-gateways",
+  scheduler: onboardingScheduler,
+  concurrency: { mode: "singleFlight", key: (forget: string | null) => forget ?? "list" },
+  execute: (forget: string | null) =>
+    ConnectionOnboarding.ConnectionOnboarding.pipe(
+      Effect.flatMap((service) => service.desktopGateways(forget)),
+    ),
+});

@@ -23,6 +23,8 @@ import {
   ConnectionCatalogDocument,
   EMPTY_CONNECTION_CATALOG_DOCUMENT,
   catalogRoutes,
+  setDesktopGateway,
+  forgetRemovedConnectionsInCatalog,
   lastConnectedRoutesFromCatalog,
   setRoutesInCatalog,
   putRemoteDpopTokenInCatalog,
@@ -418,4 +420,18 @@ describe("ConnectionCatalogDocument", () => {
       ),
     ).toBeUndefined();
   });
+});
+
+it("stores discovery without routes, rotates its key and keeps removals through Connect sign-out", () => {
+  const base = "http://100.64.1.2:47338";
+  const saved = setDesktopGateway(EMPTY_CONNECTION_CATALOG_DOCUMENT, base, "old");
+  expect(decodeCatalogDocument(saved).desktopGateways).toEqual([
+    { base, code: "old", removed: [] },
+  ]);
+  const removed = removeConnectionFromCatalog(saved, ENVIRONMENT_ID);
+  const signedOut = forgetRemovedConnectionsInCatalog(removed);
+  const rotated = decodeCatalogDocument(setDesktopGateway(signedOut, base, "new"));
+  expect(rotated.removedEnvironmentIds).toEqual([]);
+  expect(rotated.desktopGateways).toEqual([{ base, code: "new", removed: [ENVIRONMENT_ID] }]);
+  expect(setDesktopGateway(rotated, base, null).desktopGateways).toEqual([]);
 });

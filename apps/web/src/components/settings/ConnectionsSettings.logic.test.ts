@@ -1,9 +1,23 @@
 import type { DesktopUpdateState } from "@t3tools/contracts/ipc";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import {
+  parseRemotePairingFields,
   isServerNetworkAccessible,
   resolveLocalVersionStatusLabel,
 } from "./ConnectionsSettings.logic";
+
+it("accepts the desktop gateway link pasted into Remote link", () => {
+  vi.stubGlobal("window", { location: { origin: "t3code://app" } });
+  try {
+    const host = "http://100.64.1.1:47338";
+    const pairingCode = "gateway-" + "a".repeat(64);
+    expect(
+      parseRemotePairingFields({ host: host + "/#token=" + pairingCode, pairingCode: "" }),
+    ).toEqual({ host, pairingCode });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 describe("isServerNetworkAccessible", () => {
   const served = [{ kind: "tailnet", httpBaseUrl: "https://host.example.ts.net:8443/" }] as const;

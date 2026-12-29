@@ -38,3 +38,8 @@ describe("deviceStreamDocument", () => {
     expect(deviceStreamMessage("not-json")).toBeNull();
   });
 });
+
+it("uses the gateway origin for ticketed device media", () => {
+  const base = "https://bluefin.example.ts.net:47338/";
+  expect(deviceStreamBaseUrl("ios", "ios", base + "desktop/two/api/device-hub")).toBe(base);
+});

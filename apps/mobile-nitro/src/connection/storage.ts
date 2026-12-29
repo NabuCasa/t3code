@@ -14,6 +14,7 @@ import {
   putRemoteDpopTokenInCatalog,
   registerConnectionInCatalog,
   removeCatalogValue,
+  setDesktopGateway,
   forgetRemovedConnectionsInCatalog,
   removeConnectionFromCatalog,
   replaceCatalogValue,
@@ -160,9 +161,10 @@ export const layer = Layer.effectContext(
     });
     const registrationStore = Persistence.ConnectionRegistrationStore.of({
       register: Effect.fn("Persistence.ConnectionRegistrationStore.register")(
-        (registration, routes) =>
+        (registration, routes, _claim, canSave) =>
           catalog
             .update((document) => {
+              if (canSave && !canSave(document)) return document;
               const { environmentId } = registration.target;
               const next = registerConnectionInCatalog(document, registration, routes);
               if (document.targets.some((target) => target.environmentId === environmentId))
@@ -242,6 +244,9 @@ export const layer = Layer.effectContext(
         })),
     });
     const credentialStore = CredentialStore.make({
+      gateways: catalog.read.pipe(Effect.map((document) => document.desktopGateways ?? [])),
+      setGateway: (base, code) =>
+        catalog.update((document) => setDesktopGateway(document, base, code)),
       get: (connectionId) =>
         catalog.read.pipe(
           Effect.map((document) =>
