@@ -1,5 +1,5 @@
 import ExpoModulesCore
-import Foundation
+internal import Foundation
 
 private final class Connection {
   let id: Int
