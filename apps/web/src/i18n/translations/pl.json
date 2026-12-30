@@ -9538,6 +9538,7 @@
   "9519b43752392bc4": "Zeskanuj w sekcji „Dodaj środowisko” lub wklej w polu „Zdalny link”. Daje to dostęp do obecnych i przyszłych środowisk, w tym możliwość wykonywania poleceń.",
   "1024449be26f7d5d": ["Rozłączyć ", ["ip"], " i zablokować dostęp do bramy? Niezależne sesje należy unieważnić osobno na każdym hoście."],
   "0a5178ca1a0c622d": ["Zastąpić link do parowania dla ", ["ip"], "? Urządzenie będzie potrzebować nowego linku do ponownego połączenia."],
+  "3bd918222aef7d6f": ["Zastąpić link do parowania dla ", ["ip"], "? Istniejące sesje na hostach mogą ponownie połączyć się przez Tailscale. Aby zablokować dostęp do bramy, cofnij uprawnienia urządzenia."],
   "1c53639c6d8f2b6c": "Brama aplikacji komputerowej",
   "1cad902908f980fd": "Włącz bramę aplikacji komputerowej",
   "a5d6363cc0c608bb": "Udostępnij środowiska połączone z tym komputerem zaufanym urządzeniom. Dla każdego urządzenia użyj osobnego prywatnego linku.",

@@ -8923,6 +8923,7 @@
   "9519b43752392bc4": "Scannez le code dans « Ajouter un environnement » ou collez le lien dans « Lien distant ». Cela donne accès aux environnements actuels et futurs et permet d’y exécuter des commandes.",
   "1024449be26f7d5d": ["Déconnecter ", ["ip"], " et bloquer son accès à la passerelle ? Révoquez séparément les sessions indépendantes sur chaque hôte."],
   "0a5178ca1a0c622d": ["Remplacer le lien d’association de ", ["ip"], " ? L’appareil aura besoin du nouveau lien pour se reconnecter."],
+  "3bd918222aef7d6f": ["Remplacer le lien d’association de ", ["ip"], " ? Les sessions existantes sur les hôtes peuvent se reconnecter via Tailscale. Sélectionnez « Révoquer » pour bloquer l’accès à la passerelle."],
   "1c53639c6d8f2b6c": "Passerelle de bureau",
   "1cad902908f980fd": "Activer la passerelle de bureau",
   "a5d6363cc0c608bb": "Partagez les environnements connectés à ce bureau avec des appareils de confiance. Utilisez un lien privé distinct pour chaque appareil.",

@@ -69,3 +69,28 @@ it("clears a transient polling failure when the gateway answers again", async ()
   await expect.element(page.getByText("Listening")).toBeVisible();
   await expect.element(page.getByRole("alert")).not.toBeInTheDocument();
 });
+
+it.each([
+  ["192.168.1.5", "The device will need the new link to reconnect."],
+  [
+    "100.64.1.5",
+    "Existing host sessions can reconnect over Tailscale. Use Revoke to block gateway access.",
+  ],
+])("explains the effect of regeneration on %s before rotating", async (host, warning) => {
+  const confirmAction = vi.fn(async () => false);
+  const manage = vi.fn(async (): Promise<GatewayState> => ({
+    host,
+    addresses: [],
+    enabled: true,
+    ready: true,
+    error: null,
+    environments: [],
+    devices: [{ id: "phone", legacy: false, ip: "100.64.1.6", name: "Phone", connected: true }],
+  }));
+  await using _screen = await render(
+    <GatewaySettings manage={manage} confirmAction={confirmAction} />,
+  );
+  await userEvent.click(page.getByRole("button", { name: "Regenerate" }));
+  expect(confirmAction).toHaveBeenCalledWith("Replace the pairing link for Phone? " + warning);
+  expect(manage).not.toHaveBeenCalledWith({ action: "rotate", id: "phone" });
+});

@@ -8871,6 +8871,7 @@
   "9519b43752392bc4": "Escanea el código en «Añadir entorno» o pega el enlace en «Enlace remoto». Esto permite acceder a los entornos actuales y futuros y ejecutar comandos en ellos.",
   "1024449be26f7d5d": ["¿Desconectar ", ["ip"], " y bloquear su acceso a la puerta de enlace? Revoca las sesiones independientes por separado en cada host."],
   "0a5178ca1a0c622d": ["¿Reemplazar el enlace de vinculación de ", ["ip"], "? El dispositivo necesitará el nuevo enlace para volver a conectarse."],
+  "3bd918222aef7d6f": ["¿Reemplazar el enlace de vinculación de ", ["ip"], "? Las sesiones existentes en los hosts pueden volver a conectarse por Tailscale. Usa «Revocar» para bloquear el acceso a la puerta de enlace."],
   "1c53639c6d8f2b6c": "Puerta de enlace de escritorio",
   "1cad902908f980fd": "Activar la puerta de enlace de escritorio",
   "a5d6363cc0c608bb": "Comparte los entornos conectados a este escritorio con dispositivos de confianza. Usa un enlace privado distinto para cada dispositivo.",

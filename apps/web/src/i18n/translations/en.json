@@ -8340,6 +8340,7 @@
   "9519b43752392bc4": "Scan in Add environment or paste into Remote link. This grants access to current and future environments, including command execution.",
   "1024449be26f7d5d": ["Disconnect ", ["ip"], " and block its gateway access? Revoke independent sessions on each host separately."],
   "0a5178ca1a0c622d": ["Replace the pairing link for ", ["ip"], "? The device will need the new link to reconnect."],
+  "3bd918222aef7d6f": ["Replace the pairing link for ", ["ip"], "? Existing host sessions can reconnect over Tailscale. Use Revoke to block gateway access."],
   "1c53639c6d8f2b6c": "Desktop gateway",
   "1cad902908f980fd": "Enable desktop gateway",
   "a5d6363cc0c608bb": "Share this desktop’s connected environments with trusted devices. Use a separate private link for each device.",

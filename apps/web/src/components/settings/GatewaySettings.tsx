@@ -37,9 +37,15 @@ function PairingLink({ link, ip, hide }: { link: string; ip: string; hide: () =>
   );
 }
 
+function confirmGatewayAction(message: string) {
+  return ensureLocalApi().dialogs.confirm(message);
+}
+
 export function GatewaySettings({
   manage,
+  confirmAction = confirmGatewayAction,
 }: {
+  confirmAction?: (message: string) => Promise<boolean>;
   manage: NonNullable<DesktopBridge["manageGateway"]>;
 }) {
   const gt = useGT();
@@ -85,15 +91,17 @@ export function GatewaySettings({
     const label = target?.name || target?.ip || name.trim() || ip.trim();
     if (
       command.action === "revoke" &&
-      !(await ensureLocalApi().dialogs.confirm(
+      !(await confirmAction(
         gt`Disconnect ${{ ip: label }} and block its gateway access? Revoke independent sessions on each host separately.`,
       ))
     )
       return;
     if (
       command.action === "rotate" &&
-      !(await ensureLocalApi().dialogs.confirm(
-        gt`Replace the pairing link for ${{ ip: label }}? The device will need the new link to reconnect.`,
+      !(await confirmAction(
+        lan
+          ? gt`Replace the pairing link for ${{ ip: label }}? The device will need the new link to reconnect.`
+          : gt`Replace the pairing link for ${{ ip: label }}? Existing host sessions can reconnect over Tailscale. Use Revoke to block gateway access.`,
       ))
     )
       return;

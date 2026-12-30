@@ -9112,6 +9112,7 @@
   "9519b43752392bc4": "Unter „Umgebung hinzufügen“ scannen oder unter „Remote-Verbindung“ einfügen. Damit wird der Zugriff auf aktuelle und zukünftige Umgebungen einschließlich der Befehlsausführung gewährt.",
   "1024449be26f7d5d": ["Verbindung mit ", ["ip"], " trennen und den Gateway-Zugriff sperren? Unabhängige Sitzungen auf jedem Host separat widerrufen."],
   "0a5178ca1a0c622d": ["Kopplungslink für ", ["ip"], " ersetzen? Das Gerät benötigt den neuen Link, um die Verbindung wiederherzustellen."],
+  "3bd918222aef7d6f": ["Kopplungslink für ", ["ip"], " ersetzen? Bestehende Host-Sitzungen können sich über Tailscale erneut verbinden. Wähle „Widerrufen“, um den Gateway-Zugriff zu sperren."],
   "1c53639c6d8f2b6c": "Desktop-Gateway",
   "1cad902908f980fd": "Desktop-Gateway aktivieren",
   "a5d6363cc0c608bb": "Teile die verbundenen Umgebungen dieses Desktops mit vertrauenswürdigen Geräten. Verwende für jedes Gerät einen eigenen privaten Link.",

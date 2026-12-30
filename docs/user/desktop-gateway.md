@@ -8,7 +8,7 @@ For a trusted LAN, open **Settings → Environments → Desktop gateway** in the
 
 Select **Add device**, enter a unique device name, then select **Create link**. Scan the QR code on that device or use **Copy link**. Keep links private. Each grants access to current and future environments, including command execution. Expand **Available environments** to check which hosts are being shared.
 
-**Show link** displays an existing device’s link. **Regenerate** replaces the LAN device key and disconnects the device until it pairs again. **Revoke** immediately disconnects that device and blocks access through this gateway. Revoke any independent host sessions separately. Turning off the gateway disconnects everyone and preserves the list for next time. Changes take effect without restarting.
+**Show link** displays an existing device’s link. **Regenerate** replaces the LAN device key and disconnects the device until it pairs again. On Tailscale, **Regenerate** replaces the pairing link, but existing host sessions can reconnect through the gateway. **Revoke** immediately disconnects that device and blocks access through this gateway. Revoke any independent host sessions separately. Turning off the gateway disconnects everyone and preserves the list for next time. Changes take effect without restarting.
 
 ## Alternative setup from the command line
 

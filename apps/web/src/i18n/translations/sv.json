@@ -8612,6 +8612,7 @@
   "9519b43752392bc4": "Skanna under Lägg till miljö eller klistra in i Fjärrlänk. Detta ger åtkomst till nuvarande och framtida miljöer, inklusive möjligheten att köra kommandon.",
   "1024449be26f7d5d": ["Koppla från ", ["ip"], " och blockera enhetens åtkomst till gatewayen? Återkalla fristående sessioner separat på varje värd."],
   "0a5178ca1a0c622d": ["Ersätt parkopplingslänken för ", ["ip"], "? Enheten behöver den nya länken för att återansluta."],
+  "3bd918222aef7d6f": ["Ersätt parkopplingslänken för ", ["ip"], "? Befintliga värdsessioner kan återansluta via Tailscale. Välj Återkalla för att blockera åtkomst till gatewayen."],
   "1c53639c6d8f2b6c": "Gateway för skrivbordsappen",
   "1cad902908f980fd": "Aktivera gateway för skrivbordsappen",
   "a5d6363cc0c608bb": "Dela den här datorns anslutna miljöer med betrodda enheter. Använd en separat privat länk för varje enhet.",

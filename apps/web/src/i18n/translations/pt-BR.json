@@ -8832,6 +8832,7 @@
   "9519b43752392bc4": "Escaneie em Adicionar ambiente ou cole em Link remoto. Isso concede acesso aos ambientes atuais e futuros, incluindo a execução de comandos.",
   "1024449be26f7d5d": ["Desconectar ", ["ip"], " e bloquear seu acesso ao gateway? Revogue as sessões independentes separadamente em cada host."],
   "0a5178ca1a0c622d": ["Substituir o link de pareamento de ", ["ip"], "? O dispositivo precisará do novo link para se reconectar."],
+  "3bd918222aef7d6f": ["Substituir o link de pareamento de ", ["ip"], "? As sessões existentes nos hosts podem se reconectar pelo Tailscale. Use Revogar para bloquear o acesso ao gateway."],
   "1c53639c6d8f2b6c": "Gateway do desktop",
   "1cad902908f980fd": "Ativar gateway do desktop",
   "a5d6363cc0c608bb": "Compartilhe os ambientes conectados a este desktop com dispositivos confiáveis. Use um link privado diferente para cada dispositivo.",
