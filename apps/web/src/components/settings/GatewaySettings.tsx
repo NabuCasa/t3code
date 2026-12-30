@@ -50,18 +50,26 @@ export function GatewaySettings({
   const [ip, setIp] = useState("");
   const [name, setName] = useState("");
   const [shown, setShown] = useState<{ ip: string; link: string }>();
+  const [pollFailed, setPollFailed] = useState(false);
   const [failure, setFailure] = useState(false);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Refresh live gateway sockets only while the settings page is open.
   useEffect(() => {
     if (busy) return;
     let disposed = false;
+    let pending = false;
     const refresh = () => {
+      if (pending) return;
+      pending = true;
       void manage({ action: "status" })
         .then((next) => {
-          if (!disposed) setState(next);
+          pending = false;
+          if (disposed) return;
+          setPollFailed(false);
+          setState(next);
         })
         .catch(() => {
-          if (!disposed) setFailure(true);
+          pending = false;
+          if (!disposed) setPollFailed(true);
         });
     };
     refresh();
@@ -126,7 +134,7 @@ export function GatewaySettings({
     >
       <div className="space-y-3 px-3 py-3 text-sm sm:px-4">
         <p className="text-muted-foreground">{gt`Share this desktop’s connected environments with trusted devices. Use a separate private link for each device.`}</p>
-        {failure && (
+        {(failure || pollFailed) && (
           <p
             role="alert"
             className="text-destructive"

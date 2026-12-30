@@ -449,4 +449,5 @@ it("retains only transport access when forgetting a pinned gateway", () => {
   expect(forgotten.desktopGateways).toEqual([]);
   expect(gatewayDeviceKey(forgotten, base, pin)).toBe(key);
   expect(JSON.stringify(forgotten)).not.toContain(code);
+  expect(gatewayDeviceKey(setDesktopGateway(forgotten, base, null), base, pin)).toBe(key);
 });

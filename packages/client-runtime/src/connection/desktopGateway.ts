@@ -1,3 +1,4 @@
+import type { BearerConnectionProfile } from "./catalog.ts";
 import { isGatewayLanHost } from "@t3tools/shared/hostClassification";
 import { registerLocalGateway } from "../environment/endpoint.ts";
 import type { ConnectionCredentialStore } from "./credentialStore.ts";
@@ -64,6 +65,24 @@ export const gatewayTransport = Effect.fn("desktopGateway.transport")(function* 
   if (!Number.isInteger(port) || port < 1024 || port > 65535) return yield* gatewayError();
   return registerLocalGateway(port);
 });
+// Descriptor probes and authorization must use the same bridge and descriptor cache key.
+export const resolveBearerEndpoint = Effect.fn("desktopGateway.resolveBearerEndpoint")(function* (
+  profile: BearerConnectionProfile,
+  credentials: Pick<ConnectionCredentialStore["Service"], "openGateway" | "gatewayDeviceKey">,
+) {
+  if (!profile.gatewayPin) return profile;
+  const url = URL.parse(profile.httpBaseUrl);
+  if (!url || !credentials.gatewayDeviceKey) return yield* gatewayError();
+  const key = yield* credentials.gatewayDeviceKey(url.origin, profile.gatewayPin);
+  const transport = yield* gatewayTransport(
+    profile.httpBaseUrl,
+    profile.gatewayPin,
+    credentials.openGateway,
+    key,
+  );
+  return gatewayTarget(transport, profile.environmentId, "");
+});
+
 const post = Effect.fn("desktopGateway.post")(
   function* (base: string, code: string, path: string, open?: OpenGateway) {
     if (!gatewayAddress(base) || !gatewayCode.test(code)) return yield* gatewayError();

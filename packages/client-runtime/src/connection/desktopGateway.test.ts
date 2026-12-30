@@ -11,6 +11,7 @@ import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { bootstrapRemoteBearerSession } from "../authorization/remote.ts";
 import { layerRemoteHttpClient } from "../rpc/http.ts";
 import {
+  resolveBearerEndpoint,
   makeGatewayImports,
   gatewayAddress,
   gatewayTransport,
@@ -66,6 +67,34 @@ describe("desktop gateway pairing", () => {
         "https://host.test/oauth/token",
       );
     }),
+  );
+  it.effect(
+    "resolves saved pinned routes to the authenticated descriptor and socket endpoints",
+    () =>
+      Effect.gen(function* () {
+        const environmentId = EnvironmentId.make("two");
+        const base = "https://192.168.1.2:47338";
+        const gatewayPin = "b".repeat(64);
+        const profile = new BearerConnectionProfile({
+          environmentId,
+          connectionId: "two",
+          label: "Two",
+          gatewayPin,
+          httpBaseUrl: base + "/desktop/two/",
+          wsBaseUrl: "wss://192.168.1.2:47338/desktop/two/ws",
+        });
+        expect(yield* Effect.isFailure(resolveBearerEndpoint(profile, {}))).toBe(true);
+        const endpoint = yield* resolveBearerEndpoint(profile, {
+          gatewayDeviceKey: (origin, pin) =>
+            Effect.succeed(origin === base && pin === gatewayPin ? "a".repeat(32) : undefined),
+          openGateway: async (host, pin, key) => {
+            expect([host, pin, key]).toEqual(["192.168.1.2", gatewayPin, "a".repeat(32)]);
+            return 43124;
+          },
+        });
+        expect(endpoint.httpBaseUrl).toBe("http://127.0.0.1:43124/desktop/two/");
+        expect(endpoint.wsBaseUrl).toBe("ws://127.0.0.1:43124/desktop/two/ws");
+      }),
   );
   it.effect("preserves both gateway endpoints when saving the displayed address", () =>
     Effect.gen(function* () {

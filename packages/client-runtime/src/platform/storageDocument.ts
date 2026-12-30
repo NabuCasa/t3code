@@ -358,11 +358,13 @@ export function setDesktopGateway(
   code: string | null,
 ): ConnectionCatalogDocument {
   const saved = document.desktopGateways ?? [];
-  const previous = splitGatewayKey(saved.find((g) => g.base === base)?.code);
+  const current = saved.find((g) => g.base === base);
+  if (code === null && !current) return document;
+  const previous = splitGatewayKey(current?.code);
   const keys = (document.gatewayDeviceKeys ?? []).filter((g) => g.base !== base);
   if (code === null && previous) keys.push({ base, ...previous });
   const others = saved.filter((item) => item.base !== base);
-  const removed = saved.find((item) => item.base === base)?.removed ?? [];
+  const removed = current?.removed ?? [];
   return {
     ...document,
     ...(previous || document.gatewayDeviceKeys ? { gatewayDeviceKeys: keys } : {}),
