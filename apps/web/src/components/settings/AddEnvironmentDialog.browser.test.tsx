@@ -2,7 +2,6 @@ import "~/index.css";
 import { ConfirmDialogHost } from "../ConfirmDialogHost";
 import type { DesktopGrant } from "@t3tools/contracts/ipc";
 import { HostAccess, useHostRoute } from "./HostAccess";
-import * as Atom from "effect/reactivity/Atom";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
 import { useState } from "react";
@@ -28,6 +27,8 @@ const mocks = vi.hoisted(() => ({
     }),
   ),
   link: vi.fn(async () => AsyncResult.success(undefined)),
+  unlink: vi.fn(async () => AsyncResult.success({ removed: true, endedThere: true })),
+  links: [] as unknown[],
   refresh: () => {},
 }));
 
@@ -42,21 +43,45 @@ vi.mock(import("~/connection/onboarding"), async (original) => ({
 }));
 vi.mock(import("~/state/query"), async (original) => ({
   ...(await original()),
-  useEnvironmentQuery: (() => ({
-    data: [],
-    isPending: false,
-    error: null,
-    refresh: mocks.refresh,
-  })) as never,
+  useEnvironmentQuery: function useQuery(query: unknown) {
+    const [links, setLinks] = useState(() => [...mocks.links]);
+    return {
+      data: query === "links" ? { links } : [],
+      isPending: false,
+      error: null,
+      refresh: query === "links" ? () => setLinks([...mocks.links]) : mocks.refresh,
+    };
+  } as never,
 }));
 vi.mock(import("~/state/peerPairingCode"), async (original) => ({
   ...(await original()),
   prepareDesktopLink: mocks.prepare as never,
 }));
-vi.mock(import("~/state/peerLinks"), async (original) => ({
-  ...(await original()),
-  peerLinkEnvironment: { link: mocks.link } as never,
-}));
+vi.mock(import("~/state/peerLinks"), async (original) => {
+  const trueAtom = (await import("effect/reactivity/Atom")).make(true);
+  return {
+    ...(await original()),
+    peerLinkEnvironment: {
+      list: () => "links",
+      link: Object.assign(mocks.link, { permissionAtom: () => trueAtom }),
+      unlink: Object.assign(mocks.unlink, { permissionAtom: () => trueAtom }),
+    } as never,
+  };
+});
+vi.mock(import("~/state/primaryEnvironment"), async (original) => {
+  const actual = await original();
+  const Atom = await import("effect/reactivity/Atom");
+  const { EnvironmentId } = await import("@t3tools/contracts/baseSchemas");
+  const service = EnvironmentId.make("service");
+  return {
+    ...actual,
+    localEnvironmentIdAtom: actual.createLocalEnvironmentIdAtom({
+      primaryEnvironmentIdAtom: Atom.make(null),
+      hostEnvironmentIdAtom: Atom.make(service),
+      catalogValueAtom: Atom.make({ entries: new Map([[service, null]]) }),
+    }),
+  };
+});
 vi.mock(import("~/state/environments"), async (original) => ({
   ...(await original()),
   usePrimaryEnvironmentId: () => EnvironmentId.make("desktop"),
@@ -64,7 +89,7 @@ vi.mock(import("~/state/environments"), async (original) => ({
 }));
 vi.mock(import("~/state/server"), async (original) => ({
   ...(await original()),
-  primaryServerKeybindingsAtom: Atom.make([]) as never,
+  primaryServerKeybindingsAtom: (await import("effect/reactivity/Atom")).make([]) as never,
 }));
 
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -387,6 +412,90 @@ describe("AddEnvironmentDialog", () => {
     await expect.element(orchestration).not.toBeChecked();
     expect(update).toHaveBeenLastCalledWith("box", []);
     expect(attach).not.toHaveBeenCalled();
+  });
+
+  it("defaults inbound access to supervised and pairs the selected guest at the chosen ceiling", async () => {
+    const guest = EnvironmentId.make("guest");
+    const host = "http://127.0.0.1:3773";
+    using _bridge = stubGlobal("desktopBridge", {
+      listHostRoutes: async () => [{ id: "box", host }],
+    });
+    mocks.prepare.mockResolvedValueOnce(
+      AsyncResult.success({
+        url: host,
+        desktopTunnel: true,
+        access: "full-access",
+        pairingCode: "guest-code",
+      }),
+    );
+    await using _screen = await render(<HostAccess environmentId={guest} runtimeId="box" />);
+    const picker = page.getByRole("combobox", { name: "Maximum inbound permissions" });
+    await expect.element(picker).toHaveTextContent("Supervised");
+    await userEvent.click(picker);
+    await userEvent.click(page.getByRole("option", { name: /Full access/ }));
+    await userEvent.click(page.getByRole("button", { name: "Enable inbound access" }));
+    expect(mocks.prepare).toHaveBeenCalledWith({
+      environmentId: guest,
+      input: { managedRoute: { host, access: "full-access" } },
+    });
+    expect(mocks.link).toHaveBeenCalledWith({
+      environmentId: "service",
+      input: {
+        expectedEnvironmentId: guest,
+        url: host,
+        desktopTunnel: true,
+        access: "full-access",
+        pairingCode: "guest-code",
+      },
+    });
+  });
+
+  it("shows the saved inbound limit and can revoke it while the container is offline", async () => {
+    const guest = EnvironmentId.make("guest");
+    const host = "http://127.0.0.1:3773";
+    using _bridge = stubGlobal("desktopBridge", {
+      listHostRoutes: async () => [{ id: "box", host }],
+    });
+    mocks.links.push({
+      environmentId: guest,
+      label: "Box",
+      urls: [host],
+      access: "auto",
+      status: "unreachable",
+    });
+    try {
+      await using _screen = await render(
+        <>
+          <ConfirmDialogHost />
+          <HostAccess environmentId={guest} runtimeId="box" />
+        </>,
+      );
+      await expect
+        .element(page.getByRole("combobox", { name: "Maximum inbound permissions" }))
+        .toHaveTextContent("Auto");
+      mocks.links[0] = {
+        environmentId: guest,
+        label: "Box",
+        urls: [host],
+        access: "approval-required",
+        status: "reachable",
+      };
+      await userEvent.click(page.getByRole("button", { name: "Refresh" }));
+      await expect
+        .element(page.getByRole("combobox", { name: "Maximum inbound permissions" }))
+        .toHaveTextContent("Supervised");
+      await expect.element(page.getByText(/Supervised · Connected/)).toBeVisible();
+      await userEvent.click(page.getByRole("button", { name: "Revoke inbound access" }));
+      await userEvent.click(page.getByRole("button", { name: "Confirm" }));
+      await vi.waitFor(() =>
+        expect(mocks.unlink).toHaveBeenCalledWith({
+          environmentId: "service",
+          input: { environmentId: guest },
+        }),
+      );
+    } finally {
+      mocks.links.length = 0;
+    }
   });
 
   it("links only from the desktop with a separate agent code when selected", async () => {

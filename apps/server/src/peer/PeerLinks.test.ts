@@ -906,6 +906,13 @@ it.effect(
           access,
           urls: [input.url],
         });
+        const upgrade = yield* b.auth.issuePairingCredential({
+          access: "full-access",
+          purpose: "peer-link",
+        });
+        yield* a.links.link({ ...input, pairingCode: upgrade.credential, access: "full-access" });
+        expect(Option.getOrThrow(yield* a.links.get(box.environmentId)).access).toBe("full-access");
+        expect(yield* linkedSessions(b)).toHaveLength(1);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

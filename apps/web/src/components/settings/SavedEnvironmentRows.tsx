@@ -423,7 +423,7 @@ export function SavedBackendListRow({
           )}
           {runtimeId && hostOpen ? (
             <div id={`host-access-${environmentId}`} className="mt-2 border-t border-border/50">
-              <HostAccess key={runtimeId} runtimeId={runtimeId} />
+              <HostAccess key={runtimeId} runtimeId={runtimeId} environmentId={environmentId} />
             </div>
           ) : null}
           {permissionsOpen && (

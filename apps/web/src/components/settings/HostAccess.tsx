@@ -1,3 +1,5 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { InboundAgentAccess } from "./InboundAgentAccess";
 import { requestConfirmDialog } from "~/confirmDialog";
 import type {
   DesktopDevcontainer,
@@ -6,7 +8,7 @@ import type {
 } from "@t3tools/contracts/ipc";
 import { runtimeModeConfig, runtimeModeOptions } from "../chat/runtimeModeConfig";
 import { T, useGT, useMessages } from "gt-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Checkbox } from "../ui/checkbox";
 import { Button } from "../ui/button";
@@ -143,7 +145,15 @@ export function McpChoices({
   );
 }
 
-export function HostAccess({ runtimeId }: { runtimeId: string }) {
+export function HostAccess({
+  runtimeId,
+  environmentId,
+}: {
+  runtimeId: string;
+  environmentId?: EnvironmentId;
+}) {
+  const refreshLinks = useRef<(() => void) | null>(null);
+  const [host, setHost] = useState<string | null>(null);
   const gt = useGT();
   const [runtime, setRuntime] = useState<DesktopDevcontainer | null>(null);
   const [signing, setSigning] = useState<{ pin: string; active: boolean } | null>(null);
@@ -179,6 +189,7 @@ export function HostAccess({ runtimeId }: { runtimeId: string }) {
       .then(([rows, grants, routes]) => {
         if (!current) return;
         const saved = routes?.find((route) => route.id === runtimeId);
+        setHost(saved?.host ?? null);
         setPendingId(saved?.upgradePending ? runtimeId : null);
         setSavedGithub(saved?.github ?? false);
         setSigning(saved?.signing ? { pin: saved.signing, active: !!saved.signingActive } : null);
@@ -221,6 +232,7 @@ export function HostAccess({ runtimeId }: { runtimeId: string }) {
           onClick={() => {
             setError(null);
             setBusy(true);
+            refreshLinks.current?.();
             reload((r) => r + 1);
           }}
         >
@@ -256,6 +268,9 @@ export function HostAccess({ runtimeId }: { runtimeId: string }) {
         <p role="alert" className="break-words text-destructive">
           {error}
         </p>
+      ) : null}
+      {environmentId && host ? (
+        <InboundAgentAccess refreshRef={refreshLinks} environmentId={environmentId} host={host} />
       ) : null}
       {runtime ? (
         <div className="space-y-2">
