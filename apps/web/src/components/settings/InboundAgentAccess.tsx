@@ -4,8 +4,9 @@ import type { AuthMcpClientAccess } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { PeerLinkSummary } from "@t3tools/contracts/peerLink";
 import { T, useGT, useMessages } from "gt-react";
-import { useState } from "react";
-import { usePrimaryEnvironmentId } from "~/state/environments";
+import { type Ref, useImperativeHandle, useState } from "react";
+import { localEnvironmentIdAtom } from "~/state/primaryEnvironment";
+import { useLiveRefresh } from "../../hooks/useLiveRefresh";
 import { peerLinkEnvironment } from "~/state/peerLinks";
 import { prepareDesktopLink } from "~/state/peerPairingCode";
 import { useEnvironmentQuery } from "~/state/query";
@@ -25,21 +26,34 @@ async function whileSaving(setSaving: (saving: boolean) => void, action: () => P
 }
 
 type Target = { environmentId: EnvironmentId; host: string };
+type Panel = Target & { refreshRef: Ref<() => void> };
 
-export function InboundAgentAccess(target: Target) {
-  const desktop = usePrimaryEnvironmentId();
+export function InboundAgentAccess(target: Panel) {
+  const desktop = useAtomValue(localEnvironmentIdAtom);
   return desktop && desktop !== target.environmentId ? (
     <DesktopLink desktop={desktop} {...target} />
   ) : null;
 }
 
-function DesktopLink({ desktop, environmentId, host }: Target & { desktop: EnvironmentId }) {
+function DesktopLink({
+  desktop,
+  environmentId,
+  host,
+  refreshRef,
+}: Panel & { desktop: EnvironmentId }) {
   const m = useMessages();
   const links = useEnvironmentQuery(
     peerLinkEnvironment.list({ environmentId: desktop, input: {} }),
     m,
   );
 
+  useImperativeHandle(refreshRef, () => links.refresh, [links.refresh]);
+  useLiveRefresh(
+    () => {
+      if (!links.isPending) links.refresh();
+    },
+    { key: `linked-environments:${desktop}`, intervalMs: null, refreshOnShow: true },
+  );
   const current = links.data?.links.find((link) => link.environmentId === environmentId);
   return (
     <section className="space-y-2 border-b border-border/50 pb-3">

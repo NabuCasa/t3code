@@ -43,12 +43,15 @@ vi.mock(import("~/connection/onboarding"), async (original) => ({
 }));
 vi.mock(import("~/state/query"), async (original) => ({
   ...(await original()),
-  useEnvironmentQuery: ((query: unknown) => ({
-    data: query === "links" ? { links: mocks.links } : [],
-    isPending: false,
-    error: null,
-    refresh: mocks.refresh,
-  })) as never,
+  useEnvironmentQuery: function useQuery(query: unknown) {
+    const [links, setLinks] = useState(() => [...mocks.links]);
+    return {
+      data: query === "links" ? { links } : [],
+      isPending: false,
+      error: null,
+      refresh: query === "links" ? () => setLinks([...mocks.links]) : mocks.refresh,
+    };
+  } as never,
 }));
 vi.mock(import("~/state/peerPairingCode"), async (original) => ({
   ...(await original()),
@@ -63,6 +66,20 @@ vi.mock(import("~/state/peerLinks"), async (original) => {
       link: Object.assign(mocks.link, { permissionAtom: () => trueAtom }),
       unlink: Object.assign(mocks.unlink, { permissionAtom: () => trueAtom }),
     } as never,
+  };
+});
+vi.mock(import("~/state/primaryEnvironment"), async (original) => {
+  const actual = await original();
+  const Atom = await import("effect/reactivity/Atom");
+  const { EnvironmentId } = await import("@t3tools/contracts/baseSchemas");
+  const service = EnvironmentId.make("service");
+  return {
+    ...actual,
+    localEnvironmentIdAtom: actual.createLocalEnvironmentIdAtom({
+      primaryEnvironmentIdAtom: Atom.make(null),
+      hostEnvironmentIdAtom: Atom.make(service),
+      catalogValueAtom: Atom.make({ entries: new Map([[service, null]]) }),
+    }),
   };
 });
 vi.mock(import("~/state/environments"), async (original) => ({
@@ -422,7 +439,7 @@ describe("AddEnvironmentDialog", () => {
       input: { managedRoute: { host, access: "full-access" } },
     });
     expect(mocks.link).toHaveBeenCalledWith({
-      environmentId: "desktop",
+      environmentId: "service",
       input: {
         expectedEnvironmentId: guest,
         url: host,
@@ -456,11 +473,23 @@ describe("AddEnvironmentDialog", () => {
       await expect
         .element(page.getByRole("combobox", { name: "Maximum inbound permissions" }))
         .toHaveTextContent("Auto");
+      mocks.links[0] = {
+        environmentId: guest,
+        label: "Box",
+        urls: [host],
+        access: "approval-required",
+        status: "reachable",
+      };
+      await userEvent.click(page.getByRole("button", { name: "Refresh" }));
+      await expect
+        .element(page.getByRole("combobox", { name: "Maximum inbound permissions" }))
+        .toHaveTextContent("Supervised");
+      await expect.element(page.getByText(/Supervised · Connected/)).toBeVisible();
       await userEvent.click(page.getByRole("button", { name: "Revoke inbound access" }));
       await userEvent.click(page.getByRole("button", { name: "Confirm" }));
       await vi.waitFor(() =>
         expect(mocks.unlink).toHaveBeenCalledWith({
-          environmentId: "desktop",
+          environmentId: "service",
           input: { environmentId: guest },
         }),
       );

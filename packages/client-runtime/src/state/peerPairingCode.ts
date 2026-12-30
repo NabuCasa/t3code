@@ -9,6 +9,8 @@ import {
   type AuthMcpClientAccess,
   type AuthPairingCredentialResult,
 } from "@t3tools/contracts/auth";
+import { msg } from "gt-i18n";
+import { markedTextEnglish } from "../errors/translatable.ts";
 import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
 import * as Stream from "effect/Stream";
 import * as Schema from "effect/Schema";
@@ -34,11 +36,17 @@ const MCP_APPROVAL_CODE_LABEL = "App sign-in";
 export class PeerPairingCodeError extends Schema.TaggedError<PeerPairingCodeError>()(
   "PeerPairingCodeError",
   {
-    reason: Schema.Literals(["not_allowed", "unavailable"]),
+    reason: Schema.Literals(["not_allowed", "unavailable", "managed_route_required"]),
     cause: Schema.Defect(),
   },
 ) {
+  get i18nMessage() {
+    return this.reason === "managed_route_required"
+      ? [msg("Reconnect through the managed desktop route before enabling agent access.")]
+      : undefined;
+  }
   override get message(): string {
+    if (this.i18nMessage) return markedTextEnglish(this.i18nMessage);
     return this.reason === "not_allowed"
       ? "Your session there cannot create pairing codes. Paste a code from there instead."
       : "Could not get a pairing code from there. Paste a code from there instead.";
@@ -120,20 +128,20 @@ export function createDesktopLinkCommand<R, E>(
       const prepared = Option.getOrThrow(ready);
       const url = new URL(prepared.httpBaseUrl);
       const desktopTunnel = isLocalLoopbackHost(url.hostname);
+      const direct = prepared.target._tag !== "RelayConnectionTarget" && url.pathname === "/";
       if (
-        prepared.target._tag === "RelayConnectionTarget" ||
-        url.pathname !== "/" ||
-        !(url.protocol === "https:" || (desktopTunnel && url.protocol === "http:"))
+        input.managedRoute &&
+        (!direct || !desktopTunnel || url.origin !== input.managedRoute.host)
       ) {
+        return yield* new PeerPairingCodeError({
+          reason: "managed_route_required",
+          cause: "Active connection does not match the managed route.",
+        });
+      }
+      if (!direct || !(url.protocol === "https:" || (desktopTunnel && url.protocol === "http:"))) {
         return yield* new PeerPairingCodeError({
           reason: "unavailable",
           cause: "Use HTTPS or a local SSH tunnel.",
-        });
-      }
-      if (input.managedRoute && (!desktopTunnel || url.origin !== input.managedRoute.host)) {
-        return yield* new PeerPairingCodeError({
-          reason: "unavailable",
-          cause: "Reconnect through the managed desktop route before enabling agent access.",
         });
       }
       const access = input.managedRoute?.access ?? "approval-required";

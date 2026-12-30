@@ -8,7 +8,7 @@ import type {
 } from "@t3tools/contracts/ipc";
 import { runtimeModeConfig, runtimeModeOptions } from "../chat/runtimeModeConfig";
 import { T, useGT, useMessages } from "gt-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Checkbox } from "../ui/checkbox";
 import { Button } from "../ui/button";
@@ -152,6 +152,7 @@ export function HostAccess({
   runtimeId: string;
   environmentId?: EnvironmentId;
 }) {
+  const refreshLinks = useRef<(() => void) | null>(null);
   const [host, setHost] = useState<string | null>(null);
   const gt = useGT();
   const [runtime, setRuntime] = useState<DesktopDevcontainer | null>(null);
@@ -231,6 +232,7 @@ export function HostAccess({
           onClick={() => {
             setError(null);
             setBusy(true);
+            refreshLinks.current?.();
             reload((r) => r + 1);
           }}
         >
@@ -268,7 +270,7 @@ export function HostAccess({
         </p>
       ) : null}
       {environmentId && host ? (
-        <InboundAgentAccess environmentId={environmentId} host={host} />
+        <InboundAgentAccess refreshRef={refreshLinks} environmentId={environmentId} host={host} />
       ) : null}
       {runtime ? (
         <div className="space-y-2">
