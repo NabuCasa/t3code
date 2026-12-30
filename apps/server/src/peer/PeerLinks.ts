@@ -648,7 +648,7 @@ const make = Effect.gen(function* () {
             urls,
             input.expectedEnvironmentId,
             input.expectedLabel ?? input.expectedEnvironmentId,
-            input.desktopTunnel === true && input.access === "approval-required",
+            input.desktopTunnel === true,
           );
     const row = yield* readRow(peer.environmentId);
     const stored = Option.isSome(row) ? yield* toLink(row.value) : undefined;

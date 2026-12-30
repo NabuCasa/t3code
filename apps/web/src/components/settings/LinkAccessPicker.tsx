@@ -11,7 +11,9 @@ export function LinkAccessPicker({
   onChange,
   disabled = false,
   forWriting = false,
+  label,
 }: {
+  readonly label?: string;
   readonly value: AuthMcpClientAccess;
   readonly onChange: (access: AuthMcpClientAccess) => void;
   readonly disabled?: boolean;
@@ -24,7 +26,7 @@ export function LinkAccessPicker({
   return (
     <div className="space-y-1.5">
       <span id={labelId} className="block text-xs font-medium">
-        <T>What agents here may do there</T>
+        {label ?? <T>What agents here may do there</T>}
       </span>
       <Select
         value={value}

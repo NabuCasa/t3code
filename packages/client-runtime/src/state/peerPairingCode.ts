@@ -107,9 +107,9 @@ export function createDesktopLinkCommand<R, E>(
 ) {
   return createEnvironmentCommand(runtime, {
     label: "environment-data:desktop-link:prepare",
-    execute: Effect.fn("clientRuntime.prepareDesktopLink")(function* (
-      _input: Record<string, never>,
-    ) {
+    execute: Effect.fn("clientRuntime.prepareDesktopLink")(function* (input: {
+      readonly managedRoute?: { readonly host: string; readonly access: AuthMcpClientAccess };
+    }) {
       const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
       const ready = yield* SubscriptionRef.changes(supervisor.prepared).pipe(
         Stream.filter(Option.isSome),
@@ -130,7 +130,13 @@ export function createDesktopLinkCommand<R, E>(
           cause: "Use HTTPS or a local SSH tunnel.",
         });
       }
-      const access = "approval-required" as const;
+      if (input.managedRoute && (!desktopTunnel || url.origin !== input.managedRoute.host)) {
+        return yield* new PeerPairingCodeError({
+          reason: "unavailable",
+          cause: "Reconnect through the managed desktop route before enabling agent access.",
+        });
+      }
+      const access = input.managedRoute?.access ?? "approval-required";
       const minted = yield* mintPairingCredential(prepared, {
         label: PEER_PAIRING_CODE_LABEL,
         access,

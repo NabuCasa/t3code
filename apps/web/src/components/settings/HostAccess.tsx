@@ -1,3 +1,5 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { InboundAgentAccess } from "./InboundAgentAccess";
 import { requestConfirmDialog } from "~/confirmDialog";
 import type {
   DesktopDevcontainer,
@@ -143,7 +145,14 @@ export function McpChoices({
   );
 }
 
-export function HostAccess({ runtimeId }: { runtimeId: string }) {
+export function HostAccess({
+  runtimeId,
+  environmentId,
+}: {
+  runtimeId: string;
+  environmentId?: EnvironmentId;
+}) {
+  const [host, setHost] = useState<string | null>(null);
   const gt = useGT();
   const [runtime, setRuntime] = useState<DesktopDevcontainer | null>(null);
   const [signing, setSigning] = useState<{ pin: string; active: boolean } | null>(null);
@@ -179,6 +188,7 @@ export function HostAccess({ runtimeId }: { runtimeId: string }) {
       .then(([rows, grants, routes]) => {
         if (!current) return;
         const saved = routes?.find((route) => route.id === runtimeId);
+        setHost(saved?.host ?? null);
         setPendingId(saved?.upgradePending ? runtimeId : null);
         setSavedGithub(saved?.github ?? false);
         setSigning(saved?.signing ? { pin: saved.signing, active: !!saved.signingActive } : null);
@@ -256,6 +266,9 @@ export function HostAccess({ runtimeId }: { runtimeId: string }) {
         <p role="alert" className="break-words text-destructive">
           {error}
         </p>
+      ) : null}
+      {environmentId && host ? (
+        <InboundAgentAccess environmentId={environmentId} host={host} />
       ) : null}
       {runtime ? (
         <div className="space-y-2">
