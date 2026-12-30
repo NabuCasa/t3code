@@ -55,6 +55,8 @@ Wait for the environments to connect. Keep the source desktop open while using t
 
 ## Pair the second desktop
 
+On Linux and macOS, the LAN bridge accepts connections only from the desktop user’s OS account. It refuses connections when it cannot verify ownership. On other platforms, including Windows, use LAN pairing only on computers where you trust all local users. Other accounts can use the local bridge with the paired device’s permissions.
+
 1. Run the same fork on the second desktop. It needs no gateway configuration file.
 2. Open **Settings → Environments → Add environment → Remote link**.
 3. Paste the complete link for the second desktop in the host field. Leave agent access unchecked and select **Add environment**.

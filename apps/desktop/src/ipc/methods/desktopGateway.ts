@@ -1,3 +1,4 @@
+import { makeSocketOwnerCheck } from "../../connectionOwner.ts";
 import { makeGatewayBridges } from "../../ssh/PinnedGateway.ts";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
@@ -29,7 +30,7 @@ function pair(renderer: Electron.WebContents, id: string) {
 
 export const installDesktopGateway = Effect.fn("desktop.gateway.install")(function* () {
   const ipc = yield* DesktopIpc.DesktopIpc;
-  const bridges = makeGatewayBridges();
+  const bridges = makeGatewayBridges(yield* makeSocketOwnerCheck);
   yield* Effect.addFinalizer(() => Effect.sync(bridges.close));
   yield* ipc.handle(
     DesktopIpc.makeIpcMethod({
