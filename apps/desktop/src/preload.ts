@@ -208,6 +208,9 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   dismissSnapShotAnimation: (id) =>
     ipcRenderer.invoke(IpcChannels.DISMISS_SNAP_SHOT_ANIMATION_CHANNEL, id),
   acknowledgeSnapShot: (id) => ipcRenderer.invoke(IpcChannels.ACKNOWLEDGE_SNAP_SHOT_CHANNEL, id),
+  openPinnedGateway: (host, pin, deviceKey) =>
+    ipcRenderer.invoke(IpcChannels.OPEN_PINNED_GATEWAY, { host, pin, deviceKey }),
+  manageGateway: (command) => ipcRenderer.invoke(IpcChannels.MANAGE_GATEWAY, command),
   gatewayRoutes: (routes) => ipcRenderer.invoke(IpcChannels.GATEWAY_ROUTES, routes),
   onGatewayPair: (handler) => {
     const receive = (event: Electron.IpcRendererEvent, id: EnvironmentId) => {

@@ -3987,6 +3987,7 @@
   "10a08bee0ec77b65": "Przekroczono limit czasu odnawiania poświadczenia środowiska.",
   "9c707077ee352c90": ["Ten serwer nie obsługuje tego klienta. Zaktualizuj aplikację lub użyj zgodnego wydania, aby połączyć się z ", ["host"], "."],
   "c74f5d4944999841": ["Ten klient wymaga nowszego serwera. Zaktualizuj T3 Code na ", ["host"], ", aby się połączyć."],
+  "61bbb2166573378d": "Nie udało się sparować urządzenia z bramą aplikacji komputerowej. Sprawdź sieć, certyfikat i link do parowania.",
   "061db4286660c980": "To urządzenie jest offline",
   "7ada273df5553bca": "To urządzenie nadal wczytuje swoje logowanie T3 Connect",
   "bc1e9f13486ec3a5": [["host"], " czeka, aż ktoś zatwierdzi to urządzenie"],

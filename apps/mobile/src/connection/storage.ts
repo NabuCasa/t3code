@@ -1,8 +1,10 @@
+import { requireOptionalNativeModule } from "expo";
 import {
   lastConnectedRoutesFromCatalog,
   putRemoteDpopTokenInCatalog,
   registerConnectionInCatalog,
   setDesktopGateway,
+  gatewayDeviceKey,
   forgetRemovedConnectionsInCatalog,
   removeConnectionFromCatalog,
   setConnectionEnabledInCatalog,
@@ -156,6 +158,16 @@ export const layer = Layer.effectContext(
         })),
     });
     const credentialStore = CredentialStore.make({
+      openGateway: async (host, pin, deviceKey) => {
+        const native = requireOptionalNativeModule<{
+          openGateway: (host: string, pin: string, deviceKey: string) => Promise<number>;
+        }>("T3WebSocket");
+        if (!native?.openGateway)
+          throw new Error("Gateway support requires the custom iPhone build.");
+        return native.openGateway(host, pin, deviceKey);
+      },
+      gatewayDeviceKey: (base, pin) =>
+        catalog.read.pipe(Effect.map((document) => gatewayDeviceKey(document, base, pin))),
       gateways: catalog.read.pipe(Effect.map((document) => document.desktopGateways ?? [])),
       setGateway: (base, code) =>
         catalog.update((document) => setDesktopGateway(document, base, code)),

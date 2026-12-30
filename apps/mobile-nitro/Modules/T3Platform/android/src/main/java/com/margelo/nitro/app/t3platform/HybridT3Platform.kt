@@ -89,6 +89,9 @@ import okio.source
 import org.json.JSONObject
 
 class HybridT3Platform : HybridT3PlatformSpec() {
+  override fun openGateway(host: String, pin: String, deviceKey: String): Promise<Double> =
+    throw UnsupportedOperationException("Pinned LAN gateways require iOS")
+
   private val random = SecureRandom()
 
   init {

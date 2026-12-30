@@ -1,3 +1,4 @@
+import { GatewaySettings } from "./GatewaySettings";
 import { desktopGateways } from "../../connection/onboarding";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { RegistryContext } from "@effect/atom-react";
@@ -1655,6 +1656,9 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
         <SettingsSection id="this-app" title={gt`This app`}>
           <LocalEnvironmentSetting />
         </SettingsSection>
+      ) : null}
+      {desktopBridge?.manageGateway ? (
+        <GatewaySettings manage={desktopBridge.manageGateway} />
       ) : null}
       {gateways.length > 0 && (
         <SettingsSection title={gt`Desktop gateways`}>

@@ -1,3 +1,5 @@
+import { ConnectionCredentialStore } from "./credentialStore.ts";
+import { resolveBearerEndpoint } from "./desktopGateway.ts";
 import { msg } from "gt-i18n";
 import { translatableDetail } from "../errors/translatable.ts";
 import * as Context from "effect/Context";
@@ -365,6 +367,7 @@ const preflightRoute = (
 /** @public */
 export const make = Effect.gen(function* () {
   const resolver = yield* ConnectionResolver.ConnectionResolver;
+  const credentials = yield* ConnectionCredentialStore;
   const sessions = yield* RpcSession.RpcSessionFactory;
   const remote = yield* RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization;
   const routeOrder = yield* ConnectionRouteOrder;
@@ -398,7 +401,16 @@ export const make = Effect.gen(function* () {
   const checkRoute = (entry: ConnectionCatalogEntry, route: ConnectionRoute) => {
     const httpBaseUrl = routeHttpBaseUrl(route);
     if (httpBaseUrl === null) return Effect.succeed<RouteCheck>("unchecked");
-    return checkDescriptor(httpBaseUrl, entry.target.environmentId, routeKeepsItsHost(route)).pipe(
+    const profile = Option.getOrNull(route.profile);
+    const endpoint =
+      route.target._tag === "BearerConnectionTarget" && profile?._tag === "BearerConnectionProfile"
+        ? resolveBearerEndpoint(profile, credentials).pipe(Effect.map((value) => value.httpBaseUrl))
+        : Effect.succeed(httpBaseUrl);
+    return endpoint.pipe(
+      Effect.flatMap((url) =>
+        checkDescriptor(url, entry.target.environmentId, routeKeepsItsHost(route)),
+      ),
+      Effect.orElseSucceed((): RouteCheck => "silent"),
       Effect.withSpan("ConnectionDriver.checkRoute", {
         attributes: { "connection.target.kind": route.target._tag },
       }),

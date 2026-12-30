@@ -19,6 +19,101 @@ async function listen(server: NodeHttp.Server) {
 
 describe("Desktop gateway", () => {
   const secret = "a".repeat(64);
+  it("authenticates each socket independently and retires legacy address access", async () => {
+    const clients = new Map([
+      ["phone", secret],
+      ["desktop", "b".repeat(64)],
+    ]);
+    const legacy = new Map([["127.0.0.1", "phone"]]);
+    const gateway = createDesktopGateway({
+      clients,
+      legacy,
+      active: () => [],
+      upgradeDevice: async (id) => {
+        if (id === "phone") legacy.clear();
+      },
+    });
+    const port = await listen(gateway.server);
+    const phone = new NodeHttp.Agent({ keepAlive: true, maxSockets: 1 });
+    const desktop = new NodeHttp.Agent({ keepAlive: true, maxSockets: 1 });
+    const call = (agent: NodeHttp.Agent | false, deviceKey?: string, discovery = secret) =>
+      new Promise((resolve, reject) => {
+        const req = NodeHttp.request(
+          {
+            host: "127.0.0.1",
+            port,
+            agent,
+            method: deviceKey ? "HEAD" : "POST",
+            path: deviceKey ? "/desktop/device" : "/desktop",
+            headers: { authorization: "Bearer " + (deviceKey ?? "gateway-" + discovery) },
+          },
+          (res) => {
+            res.resume();
+            res.once("end", () => resolve(res.statusCode));
+          },
+        );
+        req.on("error", reject);
+        req.end();
+      });
+    try {
+      expect(await call(false)).toBe(200);
+      expect(await call(false, "f".repeat(32))).toBe(403);
+      expect(await call(phone, secret.slice(0, 32))).toBe(204);
+      expect(await call(false)).toBe(403);
+      expect(await call(phone)).toBe(200);
+      expect(await call(desktop, "b".repeat(32))).toBe(204);
+      expect(await call(desktop)).toBe(403);
+      expect(gateway.address("phone")).toBe("127.0.0.1");
+      clients.delete("phone");
+      gateway.disconnect("phone");
+      await vi.waitFor(() => expect(gateway.connected("phone")).toBe(false));
+      expect(await call(false, secret.slice(0, 32))).toBe(403);
+      expect(await call(desktop, undefined, "b".repeat(64))).toBe(200);
+    } finally {
+      phone.destroy();
+      desktop.destroy();
+      gateway.close();
+    }
+  });
+  it("disconnects only a revoked device and rejects its old discovery key", async () => {
+    const ip = "127.0.0.1";
+    const clients = new Map([[ip, secret]]);
+    const gateway = createDesktopGateway({ clients, active: () => [] });
+    const port = await listen(gateway.server);
+    const agent = new NodeHttp.Agent({ keepAlive: true });
+    const discover = () =>
+      new Promise<number | undefined>((resolve, reject) => {
+        const req = NodeHttp.request(
+          {
+            host: ip,
+            port,
+            agent,
+            path: "/desktop",
+            method: "POST",
+            headers: { authorization: "Bearer gateway-" + secret },
+          },
+          (res) => {
+            res.resume();
+            res.once("end", () => resolve(res.statusCode));
+          },
+        );
+        req.on("error", reject);
+        req.end();
+      });
+    try {
+      expect(await discover()).toBe(200);
+      expect(gateway.connected(ip)).toBe(true);
+      gateway.disconnect("127.0.0.2");
+      expect(await discover()).toBe(200);
+      clients.delete(ip);
+      gateway.disconnect(ip);
+      await vi.waitFor(() => expect(gateway.connected(ip)).toBe(false));
+      expect(await discover()).toBe(403);
+    } finally {
+      agent.destroy();
+      gateway.close();
+    }
+  });
   it("retries a missing interface and cancels retries at shutdown", () => {
     vi.useFakeTimers();
     try {
@@ -48,6 +143,19 @@ describe("Desktop gateway", () => {
   });
   it("rejects unknown socket paths", () =>
     expect(gatewaySocketPath("/api/preview-stream/ws/other")).toBe(false));
+  it("permits distinct private LAN addresses without mixing network types", () => {
+    expect(validGateway("192.168.2.12", "10.1.2.3", secret)).toBe(true);
+    for (const ip of [
+      "192.168.2.12",
+      "100.64.1.2",
+      "172.32.0.1",
+      "0.0.0.0",
+      "bluefin.local",
+      "127.0.0.1",
+    ]) {
+      expect(validGateway("192.168.2.12", ip, secret)).toBe(false);
+    }
+  });
   it("requires two distinct tailnet addresses and a strong key format", () => {
     expect(validGateway("100.64.0.1", "100.127.0.2", secret)).toBe(true);
     expect(validGateway("0.0.0.0", "100.127.0.2", secret)).toBe(false);

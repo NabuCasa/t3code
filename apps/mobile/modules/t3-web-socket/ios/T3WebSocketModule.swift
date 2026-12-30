@@ -17,6 +17,7 @@ private final class Connection {
 /// so a large snapshot reached an iPhone uncompressed. URLSession offers the extension on every
 /// handshake with no public switch, which is what we want here.
 public final class T3WebSocketModule: Module {
+  private let gateways = PinnedGatewayPool()
   private var connections: [Int: Connection] = [:]
   private var nextId = 1
   private let lock = NSLock()
@@ -29,6 +30,14 @@ public final class T3WebSocketModule: Module {
 
   public func definition() -> ModuleDefinition {
     Name("T3WebSocket")
+    AsyncFunction("openGateway") { (host: String, pin: String, deviceKey: String, promise: Promise) in
+      self.gateways.open(host: host, pin: pin, deviceKey: deviceKey) { result in
+        switch result {
+        case .success(let port): promise.resolve(port)
+        case .failure(let error): promise.reject("ERR_GATEWAY", error.message)
+        }
+      }
+    }
     Events("open", "message", "close", "error")
 
     Function("connect") { (url: URL, protocols: [String]) -> Int in
@@ -79,6 +88,7 @@ public final class T3WebSocketModule: Module {
     }
 
     OnDestroy {
+      self.gateways.close()
       self.session?.invalidateAndCancel()
     }
   }

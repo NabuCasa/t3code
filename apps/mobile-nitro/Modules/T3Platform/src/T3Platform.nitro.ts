@@ -55,6 +55,9 @@ export interface IncomingSharePayload {
 export declare class T3Platform extends HybridObject {
   public constructor();
 
+  /** Opens an authenticated loopback bridge on iOS. */
+  openGateway(host: string, pin: string, deviceKey: string): Promise<number>;
+
   /** Emits a native trace event for a fixed startup milestone. */
   markStartupPhase(phase: string): void;
 

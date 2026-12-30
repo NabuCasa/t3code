@@ -1,3 +1,4 @@
+import { isGatewayLanHost } from "@t3tools/shared/hostClassification";
 import { SPEECH_STREAM_PATH } from "@t3tools/contracts/speech";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Preserve raw HTTP upgrade bytes and socket backpressure.
@@ -18,7 +19,15 @@ export interface Forward {
 export function validGateway(host: string, client: string, secret: string) {
   const tail = (ip: string) =>
     NodeNet.isIPv4(ip) && ip.startsWith("100.") && (Number(ip.split(".")[1]) & 192) === 64;
-  return tail(host) && tail(client) && client !== host && /^[a-f0-9]{64}$/.test(secret);
+  return (
+    ((tail(host) && tail(client)) ||
+      (NodeNet.isIPv4(host) &&
+        NodeNet.isIPv4(client) &&
+        isGatewayLanHost(host) &&
+        isGatewayLanHost(client))) &&
+    client !== host &&
+    /^[a-f0-9]{64}$/.test(secret)
+  );
 }
 
 // Routes come only from the authenticated local renderer. A downstream device can
@@ -102,12 +111,58 @@ export function createDesktopGateway(options: {
   tls?: NodeHttps.ServerOptions;
   clients: ReadonlyMap<string, string>;
   active: () => readonly Forward[];
+  legacy?: ReadonlyMap<string, string>;
+  upgradeDevice?: (id: string) => Promise<void>;
 }) {
-  const sockets = new Set<NodeStream.Duplex>();
+  const sockets = new Set<NodeNet.Socket>();
+  const authenticated = new WeakMap<NodeNet.Socket, string>();
+  const admitted = new Map<NodeNet.Socket, string>();
+  const connected = new Map<NodeNet.Socket, string>();
+  const legacyId = (socket: NodeNet.Socket) =>
+    options.legacy ? options.legacy.get(socket.remoteAddress ?? "") : socket.remoteAddress;
+  const identity = (socket: NodeNet.Socket) => authenticated.get(socket) ?? legacyId(socket);
+  function admit(socket: NodeNet.Socket) {
+    const id = identity(socket);
+    if (!id) return;
+    if (!admitted.has(socket)) socket.once("close", () => admitted.delete(socket));
+    admitted.set(socket, id);
+  }
+  const markConnected = (req: NodeHttp.IncomingMessage) => {
+    const id = identity(req.socket);
+    if (!id || connected.has(req.socket)) return;
+    connected.set(req.socket, id);
+    req.socket.once("close", () => connected.delete(req.socket));
+  };
+  const authenticate = async (req: NodeHttp.IncomingMessage, res: NodeHttp.ServerResponse) => {
+    const supplied = Buffer.from(req.headers.authorization ?? "");
+    if (
+      options.upgradeDevice &&
+      !req.headers.origin &&
+      !req.headers["sec-fetch-site"] &&
+      !admitted.has(req.socket)
+    ) {
+      for (const [id, secret] of options.clients) {
+        const expected = Buffer.from("Bearer " + secret.slice(0, 32));
+        if (supplied.length !== expected.length || !NodeCrypto.timingSafeEqual(supplied, expected))
+          continue;
+        await options.upgradeDevice(id);
+        if (req.socket.destroyed || options.clients.get(id) !== secret) break;
+        authenticated.set(req.socket, id);
+        admit(req.socket);
+        markConnected(req);
+        res.writeHead(204).end();
+        return;
+      }
+    }
+    res.writeHead(403, { connection: "close" }).end();
+  };
   const find = (id: string) => options.active().find((entry) => entry.id === id);
   function allowed(req: NodeHttp.IncomingMessage) {
     const origin = req.headers.origin;
-    const sameOrigin = origin === (options.tls ? "https://" : "http://") + req.headers.host;
+    const sameOrigin =
+      origin === (options.tls ? "https://" : "http://") + req.headers.host ||
+      (/^127\.0\.0\.1:\d+$/.test(req.headers.host ?? "") &&
+        origin === "http://" + req.headers.host);
     // A signed iframe navigation has no Origin, but Chromium sends Sec-Fetch-Site.
     const assetFrame =
       req.method === "GET" &&
@@ -119,17 +174,16 @@ export function createDesktopGateway(options: {
       /^\/desktop\/[\w-]+\/api\/device-hub\//.test(req.url ?? "") &&
       (sameOrigin || (!origin && req.headers["sec-fetch-site"] === "same-origin"));
     return (
-      options.clients.has(req.socket.remoteAddress ?? "") &&
+      options.clients.has(identity(req.socket) ?? "") &&
       (assetFrame ||
         deviceViewer ||
         origin === "t3code://app" ||
         origin === "t3code-dev://app" ||
-        (!req.headers["sec-fetch-site"] &&
-          (!origin || origin === (options.tls ? "https://" : "http://") + req.headers.host)))
+        (!req.headers["sec-fetch-site"] && (!origin || sameOrigin)))
     );
   }
   const authorized = (req: NodeHttp.IncomingMessage) => {
-    const secret = options.clients.get(req.socket.remoteAddress ?? "");
+    const secret = options.clients.get(identity(req.socket) ?? "");
     if (!secret) return false;
     const value = Buffer.from(req.headers.authorization ?? "");
     const expected = Buffer.from("Bearer gateway-" + secret);
@@ -151,7 +205,9 @@ export function createDesktopGateway(options: {
       res.end();
     };
     const handle = async () => {
+      if (req.method === "HEAD" && req.url === "/desktop/device") return authenticate(req, res);
       if (!allowed(req)) return fail(403);
+      admit(req.socket);
       // Never reflect an arbitrary web origin.
       res.setHeader(
         "Access-Control-Allow-Origin",
@@ -175,6 +231,7 @@ export function createDesktopGateway(options: {
       const path = req.url ?? "";
       if (path === "/desktop" || /^\/desktop\/[\w-]+\/pair$/.test(path)) {
         if (req.method !== "POST" || !authorized(req)) return fail(403);
+        markConnected(req);
         res.setHeader("Cache-Control", "no-store");
         res.setHeader("Content-Type", "application/json");
         if (path === "/desktop") {
@@ -184,7 +241,8 @@ export function createDesktopGateway(options: {
         const entry = find(path.split("/")[2]!);
         if (!entry) return fail(404);
         const credential = await entry.pair();
-        if (!credential || find(entry.id)?.origin.href !== entry.origin.href) return fail(503);
+        if (!authorized(req) || !credential || find(entry.id)?.origin.href !== entry.origin.href)
+          return fail(503);
         res.end(JSON.stringify(credential));
         return;
       }
@@ -257,6 +315,7 @@ export function createDesktopGateway(options: {
       socket.destroy();
       return;
     }
+    admit(req.socket);
     socket.on("error", () => socket.destroy());
     const entry = find(match[1]!);
     try {
@@ -296,6 +355,7 @@ export function createDesktopGateway(options: {
         peer.on("error", () => socket.destroy());
         peer.on("close", () => socket.destroy());
         socket.on("close", () => peer.destroy());
+        markConnected(req);
         socket.write("HTTP/1.1 101 Switching Protocols\r\n");
         for (const [key, value] of Object.entries(reply.headers)) {
           if (/^(connection|upgrade|sec-websocket-.*)$/i.test(key))
@@ -314,6 +374,14 @@ export function createDesktopGateway(options: {
   });
   return {
     server,
+    connected: (ip: string) => Array.from(connected.values()).includes(ip),
+    address: (id: string) =>
+      Array.from(connected)
+        .reverse()
+        .find(([, device]) => device === id)?.[0].remoteAddress,
+    disconnect: (id: string) => {
+      for (const [socket, device] of admitted) if (device === id) socket.destroy();
+    },
     reconcile: () => {
       for (const [socket, entry] of forwards) {
         if (find(entry.id)?.origin.href !== entry.origin.href) socket.destroy();

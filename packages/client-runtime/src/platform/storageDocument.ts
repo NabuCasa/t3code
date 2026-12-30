@@ -36,6 +36,10 @@ export const ConnectionCatalogDocument = Schema.Struct({
   disabledEnvironmentIds: Schema.Array(EnvironmentId).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed([])),
   ),
+  // Retain only the independent 128-bit transport half after discovery is forgotten.
+  gatewayDeviceKeys: Schema.optionalKey(
+    Schema.Array(Schema.Struct({ base: Schema.String, pin: Schema.String, key: Schema.String })),
+  ),
   desktopGateways: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
@@ -336,16 +340,34 @@ export function putRemoteDpopTokenInCatalog(
   };
 }
 
+function splitGatewayKey(code: string | undefined) {
+  const match = code?.match(/^gateway-([a-f0-9]{32})[a-f0-9]{32}-([a-f0-9]{64})$/);
+  return match ? { key: match[1]!, pin: match[2]! } : undefined;
+}
+
+export function gatewayDeviceKey(document: ConnectionCatalogDocument, base: string, pin: string) {
+  const active = splitGatewayKey(document.desktopGateways?.find((g) => g.base === base)?.code);
+  return active?.pin === pin
+    ? active.key
+    : document.gatewayDeviceKeys?.find((g) => g.base === base && g.pin === pin)?.key;
+}
+
 export function setDesktopGateway(
   document: ConnectionCatalogDocument,
   base: string,
   code: string | null,
 ): ConnectionCatalogDocument {
   const saved = document.desktopGateways ?? [];
+  const current = saved.find((g) => g.base === base);
+  if (code === null && !current) return document;
+  const previous = splitGatewayKey(current?.code);
+  const keys = (document.gatewayDeviceKeys ?? []).filter((g) => g.base !== base);
+  if (code === null && previous) keys.push({ base, ...previous });
   const others = saved.filter((item) => item.base !== base);
-  const removed = saved.find((item) => item.base === base)?.removed ?? [];
+  const removed = current?.removed ?? [];
   return {
     ...document,
+    ...(previous || document.gatewayDeviceKeys ? { gatewayDeviceKeys: keys } : {}),
     desktopGateways: code === null ? others : [...others, { base, code, removed }],
   };
 }

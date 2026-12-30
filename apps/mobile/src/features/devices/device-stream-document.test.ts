@@ -1,9 +1,14 @@
 import * as NodeVM from "node:vm";
 import { describe, expect, it } from "vite-plus/test";
 
-import { deviceStreamDocument } from "./device-stream-document";
+import { deviceStreamBaseUrl, deviceStreamDocument } from "./device-stream-document";
 
 describe("native device stream document", () => {
+  it("uses the pinned listener origin for the iPhone gateway viewer only", () => {
+    const origin = "http://127.0.0.1:43123/";
+    expect(deviceStreamBaseUrl("ios", "ios", origin + "desktop/two/")).toBe(origin);
+    expect(deviceStreamBaseUrl("ios", "ios", origin)).toBe("file:///");
+  });
   it("keeps ticket and device values from terminating the embedded script", () => {
     const deviceId = '</script><script>alert("device")</script>';
     const configuration = JSON.stringify({ deviceId, ticket: "<ticket>" });

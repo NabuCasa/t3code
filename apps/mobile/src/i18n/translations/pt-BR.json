@@ -3689,6 +3689,7 @@
   "10a08bee0ec77b65": "Tempo esgotado ao renovar a credencial do ambiente.",
   "9c707077ee352c90": ["Este cliente não é compatível com este servidor. Atualize o app ou use uma versão compatível para se conectar a ", ["host"], "."],
   "c74f5d4944999841": ["Este cliente exige um servidor mais recente. Atualize o T3 Code em ", ["host"], " para se conectar."],
+  "61bbb2166573378d": "Não foi possível parear com o gateway do desktop. Verifique a rede, o certificado e o link de pareamento.",
   "061db4286660c980": "Este dispositivo está offline",
   "7ada273df5553bca": "Este dispositivo ainda está carregando o login do T3 Connect",
   "bc1e9f13486ec3a5": [["host"], " está aguardando alguém aprovar este dispositivo"],

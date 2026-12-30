@@ -3717,6 +3717,7 @@
   "10a08bee0ec77b65": "Zeitüberschreitung beim Erneuern der Zugangsdaten der Umgebung.",
   "9c707077ee352c90": ["Dieser Client wird von diesem Server nicht unterstützt. Aktualisiere deine App oder verwende eine kompatible Version, um dich mit ", ["host"], " zu verbinden."],
   "c74f5d4944999841": ["Dieser Client benötigt einen neueren Server. Aktualisiere T3 Code auf ", ["host"], ", um dich zu verbinden."],
+  "61bbb2166573378d": "Kopplung mit dem Desktop-Gateway fehlgeschlagen. Prüfe das Netzwerk, das Zertifikat und den Kopplungslink.",
   "061db4286660c980": "Dieses Gerät ist offline",
   "7ada273df5553bca": "Dieses Gerät lädt noch seine T3-Connect-Anmeldung",
   "bc1e9f13486ec3a5": [["host"], " wartet darauf, dass jemand dieses Gerät genehmigt"],

@@ -1,3 +1,4 @@
+import { isGatewayBridge } from "../ssh/PinnedGateway.ts";
 import * as NetAddress from "effect/net/NetAddress";
 import * as Result from "effect/Result";
 import type * as Electron from "electron";
@@ -97,9 +98,10 @@ export function stripDesktopOriginHeaders(
   const gateway = URL.parse(details.url);
   if (
     gateway &&
-    /^(https|wss):$/.test(gateway.protocol) &&
-    gateway.port === "47338" &&
-    gateway.hostname.endsWith(".ts.net") &&
+    (isGatewayBridge(gateway) ||
+      (/^(https|wss):$/.test(gateway.protocol) &&
+        gateway.port === "47338" &&
+        gateway.hostname.endsWith(".ts.net"))) &&
     /^\/desktop(?:\/|$)/.test(gateway.pathname)
   ) {
     // A media tag may omit Origin. Only attest requests from the app document itself.

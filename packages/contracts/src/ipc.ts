@@ -1149,7 +1149,36 @@ export const DesktopAppleSpeechTranscribeInputSchema = Schema.Struct({
 export const SystemSettingsPaneSchema = Schema.Literals(["full-disk-access"]);
 export type SystemSettingsPane = typeof SystemSettingsPaneSchema.Type;
 
+export const GatewayCommand = Schema.Union([
+  Schema.Struct({ action: Schema.Literal("status") }),
+  Schema.Struct({ action: Schema.Literal("enable"), host: Schema.String }),
+  Schema.Struct({ action: Schema.Literal("disable") }),
+  Schema.Struct({ action: Schema.Literal("add"), ip: Schema.String, name: Schema.String }),
+  Schema.Struct({ action: Schema.Literals(["show", "rotate", "revoke"]), id: Schema.String }),
+]);
+export type GatewayCommand = typeof GatewayCommand.Type;
+export const GatewayState = Schema.Struct({
+  host: Schema.String,
+  addresses: Schema.Array(Schema.String),
+  enabled: Schema.Boolean,
+  ready: Schema.Boolean,
+  error: Schema.NullOr(Schema.String),
+  environments: Schema.Array(Schema.String),
+  devices: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      legacy: Schema.Boolean,
+      ip: Schema.String,
+      name: Schema.String,
+      connected: Schema.Boolean,
+    }),
+  ),
+  link: Schema.optionalKey(Schema.String),
+});
+export type GatewayState = typeof GatewayState.Type;
+
 export interface DesktopBridge {
+  manageGateway?: (command: GatewayCommand) => Promise<GatewayState>;
   readonly disableTailscale?: boolean;
   isCustomFrontend?: () => boolean;
   restoreBundledFrontend?: () => Promise<void>;
@@ -1204,6 +1233,7 @@ export interface DesktopBridge {
   getLocalEnvironmentBearerToken: (rejectedToken?: string) => Promise<string>;
   getClientSettings: () => Promise<ClientSettings | null>;
   setClientSettings: (settings: ClientSettings) => Promise<void>;
+  openPinnedGateway?: (host: string, pin: string, deviceKey: string) => Promise<number>;
   gatewayRoutes?: (
     routes: ReadonlyArray<{ id: EnvironmentId; base: string; ssh: boolean }> | null,
   ) => Promise<{ configured: boolean; ready: boolean; bindError: string | null }>;

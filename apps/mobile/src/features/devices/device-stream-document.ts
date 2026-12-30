@@ -31,7 +31,11 @@ export function deviceStreamBaseUrl(
   httpBase: string,
 ) {
   const hub = new URL(httpBase);
-  if (hub.protocol === "https:" && desktopGatewayPrefix(hub)) return hub.origin + "/";
+  if (
+    (hub.protocol === "https:" || (hub.protocol === "http:" && hub.hostname === "127.0.0.1")) &&
+    desktopGatewayPrefix(hub)
+  )
+    return hub.origin + "/";
   if (viewerPlatform !== "android") return "file:///";
   // Android targets stream through WebCodecs, which needs a secure context. iOS targets
   // stream an MJPEG image from the environment, which a synthetic https document blocks as

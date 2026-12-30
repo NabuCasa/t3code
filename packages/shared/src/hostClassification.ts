@@ -191,3 +191,15 @@ export const listensOnLoopback = (host: string | undefined): boolean =>
 
 export const formatHostForUrl = (host: string): string =>
   host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+
+// LAN desktop gateways use RFC 1918 addresses or a local mDNS name.
+export function isGatewayLanHost(host: string) {
+  if (/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.local$/i.test(host)) return true;
+  const parts = host.split(".");
+  if (parts.length !== 4 || !parts.every((n) => /^(0|[1-9]\d{0,2})$/.test(n) && Number(n) <= 255))
+    return false;
+  const [a, b] = parts.map(Number);
+  return (
+    a === 10 || (a === 192 && b === 168) || (a === 172 && b !== undefined && b >= 16 && b <= 31)
+  );
+}
