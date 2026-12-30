@@ -13,7 +13,9 @@ export function isGatewayBridge(url: URL) {
 
 // Terminate pinned TLS outside Chromium so asset, HTTP and WebSocket requests
 // share the same verifier without changing trust for any other request.
-export function makeGatewayBridges() {
+export function makeGatewayBridges(
+  dial: (options: NodeTls.ConnectionOptions) => NodeTls.TLSSocket = NodeTls.connect,
+) {
   const listeners = new Map<string, Promise<number>>();
   const servers = new Set<NodeNet.Server>();
   const sockets = new Set<NodeNet.Socket>();
@@ -25,7 +27,7 @@ export function makeGatewayBridges() {
     if (cached) return cached;
     const pending = new Promise<number>((resolve, reject) => {
       const server = NodeNet.createServer({ pauseOnConnect: true }, (client) => {
-        const peer = NodeTls.connect({
+        const peer = dial({
           host,
           port: 47338,
           rejectUnauthorized: false,
