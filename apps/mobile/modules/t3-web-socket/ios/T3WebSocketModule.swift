@@ -31,7 +31,12 @@ public final class T3WebSocketModule: Module {
   public func definition() -> ModuleDefinition {
     Name("T3WebSocket")
     AsyncFunction("openGateway") { (host: String, pin: String, deviceKey: String, promise: Promise) in
-      self.gateways.open(host: host, pin: pin, deviceKey: deviceKey, promise: promise)
+      self.gateways.open(host: host, pin: pin, deviceKey: deviceKey) { result in
+        switch result {
+        case .success(let port): promise.resolve(port)
+        case .failure(let error): promise.reject("ERR_GATEWAY", error.message)
+        }
+      }
     }
     Events("open", "message", "close", "error")
 

@@ -11,6 +11,23 @@ internal import UIKit
 internal import UserNotifications
 
 final class HybridT3Platform: HybridT3PlatformSpec {
+  private let gateways = PinnedGatewayPool()
+
+  deinit { gateways.close() }
+
+  func openGateway(host: String, pin: String, deviceKey: String) throws -> any Promise<Double> {
+    return .async { [gateways] in
+      try await withCheckedThrowingContinuation { continuation in
+        gateways.open(host: host, pin: pin, deviceKey: deviceKey) { result in
+          switch result {
+          case .success(let port): continuation.resume(returning: Double(port))
+          case .failure(let error): continuation.resume(throwing: error)
+          }
+        }
+      }
+    }
+  }
+
   private static let launchLog = OSLog(subsystem: "com.t3tools.nitrotrial", category: .pointsOfInterest)
 
   func markStartupPhase(phase: String) throws {

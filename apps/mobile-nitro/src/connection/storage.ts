@@ -15,6 +15,7 @@ import {
   registerConnectionInCatalog,
   removeCatalogValue,
   setDesktopGateway,
+  gatewayDeviceKey,
   forgetRemovedConnectionsInCatalog,
   removeConnectionFromCatalog,
   replaceCatalogValue,
@@ -244,6 +245,9 @@ export const layer = Layer.effectContext(
         })),
     });
     const credentialStore = CredentialStore.make({
+      openGateway: (host, pin, deviceKey) => t3Platform().openGateway(host, pin, deviceKey),
+      gatewayDeviceKey: (base, pin) =>
+        catalog.read.pipe(Effect.map((document) => gatewayDeviceKey(document, base, pin))),
       gateways: catalog.read.pipe(Effect.map((document) => document.desktopGateways ?? [])),
       setGateway: (base, code) =>
         catalog.update((document) => setDesktopGateway(document, base, code)),

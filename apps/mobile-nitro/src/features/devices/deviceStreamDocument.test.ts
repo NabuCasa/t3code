@@ -6,6 +6,15 @@ import {
 } from "./deviceStreamDocument.ts";
 
 describe("deviceStreamDocument", () => {
+  it("uses the pinned bridge origin only for loopback gateway media", () => {
+    for (const host of ["127.0.0.1", "192.168.1.5"]) {
+      const origin = "http://" + host + ":50001/";
+      expect(deviceStreamBaseUrl("ios", "ios", origin + "desktop/env/api/device-hub")).toBe(
+        host === "127.0.0.1" ? origin : "file:///",
+      );
+    }
+  });
+
   it("picks baseUrl by viewer and device platform", () => {
     expect(deviceStreamBaseUrl("ios", "ios", "http://10.0.0.2:3773/api/device-hub")).toBe(
       "file:///",

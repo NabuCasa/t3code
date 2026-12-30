@@ -64,7 +64,7 @@ The client checks for new hosts on startup, when connectivity returns and about 
 
 ## Pair an iPhone
 
-Use **Settings → Environments → Add environment** in the fork’s iPhone app and scan the QR code for the phone. Allow local network access and connect. The App Store build lacks gateway discovery.
+Use **Settings → Environments → Add environment** in the fork’s iPhone app and scan the QR code for the phone. Allow local network access and connect. Both the React Native and Nitro iPhone clients require a native build of this fork for LAN pairing. The App Store build lacks gateway discovery. Android clients lack the pinned LAN bridge.
 
 ## Install the iPhone client
 

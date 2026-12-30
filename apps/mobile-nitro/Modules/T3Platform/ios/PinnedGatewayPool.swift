@@ -1,0 +1,1 @@
+../../../../mobile/modules/t3-web-socket/ios/PinnedGatewayPool.swift

@@ -1,50 +1,55 @@
-import CryptoKit
-import ExpoModulesCore
-import Foundation
-import Network
-import Security
+internal import CryptoKit
+internal import Foundation
+internal import Network
+internal import Security
 
 // Keep TLS trust local to the gateway. Only a loopback port is exposed to the
 // app's HTTP, WebSocket and media clients. No proxy or trust settings are changed.
 final class PinnedGatewayPool {
+  struct Failure: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+  }
+  typealias Completion = (Result<Int, Failure>) -> Void
+
   private let queue = DispatchQueue(label: "t3.gateway")
   private var listeners: [String: NWListener] = [:]
-  private var waiting: [String: [Promise]] = [:]
+  private var waiting: [String: [Completion]] = [:]
   private var connections: [ObjectIdentifier: (NWConnection, NWConnection)] = [:]
 
-  func open(host: String, pin: String, deviceKey: String, promise: Promise) {
+  func open(host: String, pin: String, deviceKey: String, completion: @escaping Completion) {
     queue.async {
       guard deviceKey.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil else {
-        promise.reject("ERR_GATEWAY", "Invalid device key")
+        completion(.failure(Failure(message: "Invalid device key")))
         return
       }
       let key = host + ":" + pin + ":" + deviceKey
       if let port = self.listeners[key]?.port, self.waiting[key] == nil {
-        promise.resolve(Int(port.rawValue))
+        completion(.success(Int(port.rawValue)))
         return
       }
       if self.waiting[key] != nil {
-        self.waiting[key]?.append(promise)
+        self.waiting[key]?.append(completion)
         return
       }
       let parameters = NWParameters.tcp
       parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
       guard let listener = try? NWListener(using: parameters) else {
-        promise.reject("ERR_GATEWAY", "Cannot open the local gateway listener")
+        completion(.failure(Failure(message: "Cannot open the local gateway listener")))
         return
       }
-      self.waiting[key] = [promise]
+      self.waiting[key] = [completion]
       self.listeners[key] = listener
       listener.stateUpdateHandler = { [weak self, weak listener] state in
         guard let self, let listener, self.listeners[key] === listener else { return }
         switch state {
         case .ready:
           guard let port = listener.port else { listener.cancel(); return }
-          self.waiting.removeValue(forKey: key)?.forEach { $0.resolve(Int(port.rawValue)) }
+          self.waiting.removeValue(forKey: key)?.forEach { $0(.success(Int(port.rawValue))) }
         case .failed, .cancelled:
           self.listeners.removeValue(forKey: key)
           self.waiting.removeValue(forKey: key)?.forEach {
-            $0.reject("ERR_GATEWAY", "Gateway listener stopped")
+            $0(.failure(Failure(message: "Gateway listener stopped")))
           }
         default: break
         }
