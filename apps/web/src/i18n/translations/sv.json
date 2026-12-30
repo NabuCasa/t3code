@@ -635,6 +635,7 @@
   "10a08bee0ec77b65": "Tidsgränsen nåddes när miljöns autentiseringsuppgift skulle förnyas.",
   "9c707077ee352c90": ["Den här klienten stöds inte av servern. Uppdatera appen eller använd en kompatibel version för att ansluta till ", ["host"], "."],
   "c74f5d4944999841": ["Den här klienten kräver en nyare server. Uppdatera T3 Code på ", ["host"], " för att ansluta."],
+  "61bbb2166573378d": "Det gick inte att parkoppla med skrivbordsappens gateway. Kontrollera nätverket, certifikatet och parkopplingslänken.",
   "061db4286660c980": "Den här enheten är offline",
   "7ada273df5553bca": "Den här enheten läser fortfarande in sin T3 Connect-inloggning",
   "bc1e9f13486ec3a5": [["host"], " väntar på att någon ska godkänna den här enheten"],

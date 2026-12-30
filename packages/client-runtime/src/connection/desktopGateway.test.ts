@@ -55,7 +55,11 @@ describe("desktop gateway pairing", () => {
       };
       expect(gatewayAddress("https://bluefin.local:47338")).toBe(true);
       expect(gatewayAddress("https://example.com:47338")).toBe(false);
-      expect(yield* Effect.isFailure(gatewayTransport(lan, undefined, open))).toBe(true);
+      const missingPin = yield* Effect.flip(gatewayTransport(lan, undefined, open));
+      expect(missingPin.i18nMessage).toBeDefined();
+      expect(missingPin.detail).toBe(
+        "Could not pair with the desktop gateway. Check the network, certificate and pairing link.",
+      );
       expect(yield* Effect.isFailure(gatewayTransport(lan, pin, undefined))).toBe(true);
       expect(yield* Effect.isFailure(gatewayTransport(base, pin, open))).toBe(true);
       expect(yield* Effect.isFailure(gatewayTransport(lan, pin, open))).toBe(true);

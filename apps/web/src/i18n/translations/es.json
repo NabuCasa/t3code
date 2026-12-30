@@ -631,6 +631,7 @@
   "10a08bee0ec77b65": "Se agotó el tiempo al renovar la credencial del entorno.",
   "9c707077ee352c90": ["Este servidor no admite este cliente. Actualiza la app o usa una versión compatible para conectarte a ", ["host"], "."],
   "c74f5d4944999841": ["Este cliente necesita un servidor más reciente. Actualiza T3 Code en ", ["host"], " para conectarte."],
+  "61bbb2166573378d": "No se pudo vincular el dispositivo con la puerta de enlace de escritorio. Comprueba la red, el certificado y el enlace de vinculación.",
   "061db4286660c980": "Este dispositivo no tiene conexión",
   "7ada273df5553bca": "Este dispositivo aún está cargando su inicio de sesión de T3 Connect",
   "bc1e9f13486ec3a5": [["host"], " está esperando a que alguien apruebe este dispositivo"],

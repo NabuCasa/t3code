@@ -632,6 +632,7 @@
   "10a08bee0ec77b65": "Timed out renewing the environment credential.",
   "9c707077ee352c90": ["This client is not supported by this server. Update your app or use a compatible release to connect to ", ["host"], "."],
   "c74f5d4944999841": ["This client requires a newer server. Update T3 Code on ", ["host"], " to connect."],
+  "61bbb2166573378d": "Could not pair with the desktop gateway. Check the network, certificate and pairing link.",
   "061db4286660c980": "This device is offline",
   "7ada273df5553bca": "This device is still loading its T3 Connect sign-in",
   "bc1e9f13486ec3a5": [["host"], " is waiting for someone to approve this device"],

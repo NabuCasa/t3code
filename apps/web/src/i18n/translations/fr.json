@@ -634,6 +634,7 @@
   "10a08bee0ec77b65": "Délai dépassé lors du renouvellement des identifiants de l’environnement.",
   "9c707077ee352c90": ["Ce client n’est pas pris en charge par ce serveur. Mettez à jour votre app ou utilisez une version compatible pour vous connecter à ", ["host"], "."],
   "c74f5d4944999841": ["Ce client nécessite un serveur plus récent. Mettez à jour T3 Code sur ", ["host"], " pour vous connecter."],
+  "61bbb2166573378d": "Impossible de s’associer à la passerelle de bureau. Vérifiez le réseau, le certificat et le lien d’association.",
   "061db4286660c980": "Cet appareil est hors ligne",
   "7ada273df5553bca": "Cet appareil charge encore sa connexion T3 Connect",
   "bc1e9f13486ec3a5": [["host"], " attend que quelqu’un approuve cet appareil"],

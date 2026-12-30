@@ -7,6 +7,8 @@ import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
+import { msg } from "gt-i18n";
+import { translatableDetail } from "../errors/translatable.ts";
 import { ConnectionBlockedError } from "./model.ts";
 
 export const gatewayCode = /^gateway-[a-f0-9]{64}(?:-[a-f0-9]{64})?$/;
@@ -33,8 +35,11 @@ export function gatewayTarget(base: string, id: EnvironmentId, credential: strin
 export const gatewayError = () =>
   new ConnectionBlockedError({
     reason: "configuration",
-    detail:
-      "Could not pair with the desktop gateway. Check the network, certificate and pairing link.",
+    ...translatableDetail(
+      msg(
+        "Could not pair with the desktop gateway. Check the network, certificate and pairing link.",
+      ),
+    ),
   });
 
 type OpenGateway = ConnectionCredentialStore["Service"]["openGateway"];
