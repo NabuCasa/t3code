@@ -479,7 +479,7 @@ it("stores discovery without routes, rotates its key and keeps removals through 
   const removed = removeConnectionFromCatalog(saved, ENVIRONMENT_ID);
   const signedOut = forgetRemovedConnectionsInCatalog(removed);
   const rotated = decodeCatalogDocument(setDesktopGateway(signedOut, base, "new"));
-  expect(rotated.removedEnvironmentIds).toEqual([]);
+  expect(rotated.removedEnvironmentIds).toBeUndefined();
   expect(rotated.desktopGateways).toEqual([{ base, code: "new", removed: [ENVIRONMENT_ID] }]);
   expect(setDesktopGateway(rotated, base, null).desktopGateways).toEqual([]);
 });

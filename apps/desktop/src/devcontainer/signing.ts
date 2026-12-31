@@ -157,14 +157,14 @@ if (($ARGV[1] || "") eq "prepare") {
 if ($ARGV[1] eq "install") {
 install($helper,<<'SIGN',0700);
 #!/usr/bin/perl
-use strict; use IO::Socket::UNIX; use MIME::Base64; use FindBin;
+use strict; use IO::Socket::UNIX; use MIME::Base64; use File::Basename qw(dirname);
 exec "ssh-keygen",@ARGV unless $ARGV[0] eq "-Y" && $ARGV[1] eq "sign";
 die "Expected Git signing" unless $ARGV[2] eq "-n" && $ARGV[3] eq "git";
 my $file=$ARGV[-1];
 open my $in,"<",$file or die;
 my $bytes=read $in,my $data,4194305;
 die "Git object too large" unless $bytes && $bytes<=4194304;
-my $conn=IO::Socket::UNIX->new(Peer=>"$FindBin::Bin/signing.sock") or die "Desktop signing unavailable";
+my $conn=IO::Socket::UNIX->new(Peer=>dirname($0)."/signing.sock") or die "Desktop signing unavailable";
 print $conn encode_base64($data,""),"\n";
 my $reply=<$conn>;
 die "Desktop signing denied. Check Git identity and SSH agent." unless $reply && length($reply)>1;
