@@ -9,6 +9,7 @@ import { RelayConnectionRegistration } from "./catalog.ts";
 import { orchestrationProtocolCompatibilityError } from "./compatibility.ts";
 import { RelayConnectionTarget } from "./model.ts";
 
+import { ConnectionCredentialStore } from "./credentialStore.ts";
 import * as ConnectionResolver from "./resolver.ts";
 import * as ConnectionDriver from "./driver.ts";
 import * as EnvironmentRegistry from "./registry.ts";
@@ -218,20 +219,23 @@ export function layerWithOptions(options: ConnectionLayerOptions) {
       const platformSource = yield* PlatformConnectionSource.PlatformConnectionSource;
       yield* watchDiscoveredCompatibility().pipe(Effect.forkScoped);
       yield* registry.start;
-      const onboarding = yield* ConnectionOnboarding.ConnectionOnboarding;
-      // New hosts can come online long after this client connects to the desktop.
-      yield* Stream.merge(
-        SubscriptionRef.changes(registry.networkStatus),
-        Stream.tick("1 minute").pipe(
-          Stream.drop(1),
-          Stream.mapEffect(() => SubscriptionRef.get(registry.networkStatus)),
-        ),
-      ).pipe(
-        Stream.runForEach((status) =>
-          status === "offline" ? Effect.void : onboarding.refreshDesktopGateways,
-        ),
-        Effect.forkScoped,
-      );
+      const credentials = yield* ConnectionCredentialStore;
+      if (credentials.gateways) {
+        const onboarding = yield* ConnectionOnboarding.ConnectionOnboarding;
+        // New hosts can come online long after this client connects to the desktop.
+        yield* Stream.merge(
+          SubscriptionRef.changes(registry.networkStatus),
+          Stream.tick("1 minute").pipe(
+            Stream.drop(1),
+            Stream.mapEffect(() => SubscriptionRef.get(registry.networkStatus)),
+          ),
+        ).pipe(
+          Stream.runForEach((status) =>
+            status === "offline" ? Effect.void : onboarding.refreshDesktopGateways,
+          ),
+          Effect.forkScoped,
+        );
+      }
       yield* wakeBackedOffDiscoveredEnvironments().pipe(Effect.forkScoped);
       // Platform environments are applied first, or this machine's own environment, which the
       // account also lists, would be saved as a T3 Connect one. An empty scan is a local backend
