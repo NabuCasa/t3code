@@ -117,11 +117,10 @@ export const makeHandler = Effect.gen(function* () {
       upstream: Parameters<typeof gatewayStillAllows>[2],
       shared = false,
     ) {
-      return gatewayStillAllows(
-        yield* settings.getSettings,
-        shared ? { projectId: null } : yield* projections.getThreadShell(threadId),
-        upstream,
-      );
+      const current = yield* settings.getSettings;
+      if (shared) return gatewayStillAllows(current, { projectId: null }, upstream);
+      const thread = yield* projections.findThread(threadId);
+      return gatewayStillAllows(current, thread?.deletedAt === null ? thread : null, upstream);
     },
     (effect) => effect.pipe(Effect.orElseSucceed(() => false)),
   );
