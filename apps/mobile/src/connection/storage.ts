@@ -1,6 +1,7 @@
 import { requireOptionalNativeModule } from "expo";
 import {
   lastConnectedRoutesFromCatalog,
+  markDpopTunnelFailedInCatalog,
   putRemoteDpopTokenInCatalog,
   registerConnectionInCatalog,
   setDesktopGateway,
@@ -70,6 +71,10 @@ export const layer = Layer.effectContext(
       ),
       listRemoved: catalog.read.pipe(
         Effect.map((document) => document.removedEnvironmentIds ?? []),
+        Effect.mapError((error) => targetPersistenceError("list-targets", error)),
+      ),
+      listUnlisted: catalog.read.pipe(
+        Effect.map((document) => document.unlistedEnvironmentIds ?? []),
         Effect.mapError((error) => targetPersistenceError("list-targets", error)),
       ),
       listPinned: catalog.read.pipe(
@@ -207,6 +212,10 @@ export const layer = Layer.effectContext(
           ),
         ),
       put: (token) => catalog.update((document) => putRemoteDpopTokenInCatalog(document, token)),
+      markTunnelFailed: (environmentId, tunnelUrl) =>
+        catalog.update((document) =>
+          markDpopTunnelFailedInCatalog(document, environmentId, tunnelUrl),
+        ),
       remove: (environmentId) =>
         catalog.update((document) => ({
           ...document,
