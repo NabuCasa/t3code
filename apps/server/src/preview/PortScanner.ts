@@ -1541,7 +1541,8 @@ const makeScanner = Effect.fn("PortDiscovery.make")(function* (
             }),
           )
         : ((yield* scanUnixListeners(resolveOwners)) ?? emptyUnixScanResult()).owners;
-    const incomplete = failedProbes !== failedBefore || requestedAgentScan !== request;
+    const incomplete =
+      failedProbes !== failedBefore || (purpose === "upgrade" && requestedAgentScan !== request);
     const scan = { answers, incomplete, owners, listeners: yield* Ref.get(agentThreadsRef) };
     if (!incomplete) lastOwnerScan = scan;
     return { ...scan, shared: false };
